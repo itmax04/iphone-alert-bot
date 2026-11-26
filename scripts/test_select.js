@@ -35,27 +35,37 @@ check('торг: «kein Festpreis» — не запрет', haggleOf(it({ negoti
 
 // --- Классы ---
 const m = { median: 600, count: 9 };
-const ev = (o, market = m, tags = [], warnings = [], sel = DEFAULT_SELECT) => evaluate(it(o), market, tags, warnings, sel, NOW);
+const ev = (o, market = m, tags = [], sel = DEFAULT_SELECT, ua = null) => evaluate(it(o), market, tags, sel, NOW, ua);
 check('deal: маржа ровно 20 %', ev({ price: 500 }), { cls: 'deal', marginEur: 100, marginPct: 20 });
 check('low: 19,8 % без торга', ev({ price: 501 }).cls, 'low');
-check('haggle: 550 € VB → 495 €, маржа 21,2 %', ev({ price: 550, negotiable: true }), { cls: 'haggle', offer: 495, percent: 10, reasons: ['VB'], marginEur: 105, marginPct: 21.2 });
+check('haggle: 550 € VB → 495 €, маржа 21,2 %', ev({ price: 550, negotiable: true }), { cls: 'haggle', offer: 495, percent: 10, defectEur: 0, reasons: ['VB'], marginEur: 105, marginPct: 21.2 });
 check('low: 560 € VB — после −10 % цели нет', ev({ price: 560, negotiable: true }).cls, 'low');
 check('haggle: 560 € VB + срочно → 475 €', ev({ price: 560, negotiable: true, description: 'muss weg' }).offer, 475);
 check('high: выше медианы без торга', ev({ price: 650 }).cls, 'high');
 check('high: Festpreis выше медианы', ev({ price: 650, negotiable: true, description: 'Festpreis' }).cls, 'high');
 check('nomed: нет медианы', ev({ price: 500 }, null).cls, 'nomed');
 check('nomed: нет цены', ev({ price: null }).cls, 'nomed');
-check('flag: дефект', ev({ price: 300 }, m, ['🔧 возможно дефект («defekt»)']).cls, 'flag');
+check('дефект класс не меняет — присылается', ev({ price: 300 }, m, ['🔧 возможно дефект («defekt»)']).cls, 'deal');
 check('flag: аксессуар', ev({ price: 300 }, m, ['🧩 возможно аксессуар']).cls, 'flag');
-check('flag: признак обмана', ev({ price: 300 }, m, [], ['цена вдвое ниже рынка']).cls, 'flag');
 check('обмен — не отсеивается', ev({ price: 500 }, m, ['🔁 обмен']).cls, 'deal');
 
+// --- Чистая маржа UA: выручка ua.revenueEur вместо медианы ---
+const ua = (revenueEur, defectEur = 0) => ({ revenueEur, defectEur });
+check('UA: deal по выручке, медиана не нужна', ev({ price: 500 }, null, [], DEFAULT_SELECT, ua(600)), { cls: 'deal', marginEur: 100, marginPct: 20 });
+check('UA важнее медианы: медиана 600, выручка 550 — low', ev({ price: 500 }, m, [], DEFAULT_SELECT, ua(550)).cls, 'low');
+check('UA: high выше выручки', ev({ price: 700 }, m, [], DEFAULT_SELECT, ua(650)).cls, 'high');
+check('UA + дефект: 550 VB −10 % − 55 € = 440', ev({ price: 550, negotiable: true }, m, [], DEFAULT_SELECT, ua(540, 55)), { cls: 'haggle', offer: 440, percent: 10, defectEur: 55, reasons: ['VB'], marginEur: 100, marginPct: 22.7 });
+check('UA + дефект без VB: предложение = цена − скидка', ev({ price: 500 }, m, [], DEFAULT_SELECT, ua(540, 60)).offer, 440);
+check('UA + дефект: Festpreis — без предложения', ev({ price: 500, description: 'Festpreis' }, m, [], DEFAULT_SELECT, ua(540, 60)).cls, 'low');
+check('UA + дефект: /haggle 0 — без предложения', ev({ price: 500 }, m, [], { ...DEFAULT_SELECT, haggle: 0 }, ua(540, 60)).cls, 'low');
+check('UA: аксессуар по-прежнему flag', ev({ price: 300 }, m, ['🧩 возможно аксессуар'], DEFAULT_SELECT, ua(600)).cls, 'flag');
+
 // --- Настройки ---
-check('/target 30: 500 € уже не deal', ev({ price: 500 }, m, [], [], { ...DEFAULT_SELECT, target: 30 }).cls, 'low');
-check('/haggle 5: запас ограничен', ev({ price: 550, negotiable: true }, m, [], [], { ...DEFAULT_SELECT, haggle: 5 }).cls, 'low');
-check('/haggle 0: торг выключен', ev({ price: 550, negotiable: true }, m, [], [], { ...DEFAULT_SELECT, haggle: 0 }).cls, 'low');
-check('/minprofit 150: 100 € мало', ev({ price: 500 }, m, [], [], { ...DEFAULT_SELECT, minprofit: 150 }).cls, 'low');
-check('/minprofit 100: хватает', ev({ price: 500 }, m, [], [], { ...DEFAULT_SELECT, minprofit: 100 }).cls, 'deal');
+check('/target 30: 500 € уже не deal', ev({ price: 500 }, m, [], { ...DEFAULT_SELECT, target: 30 }).cls, 'low');
+check('/haggle 5: запас ограничен', ev({ price: 550, negotiable: true }, m, [], { ...DEFAULT_SELECT, haggle: 5 }).cls, 'low');
+check('/haggle 0: торг выключен', ev({ price: 550, negotiable: true }, m, [], { ...DEFAULT_SELECT, haggle: 0 }).cls, 'low');
+check('/minprofit 150: 100 € мало', ev({ price: 500 }, m, [], { ...DEFAULT_SELECT, minprofit: 150 }).cls, 'low');
+check('/minprofit 100: хватает', ev({ price: 500 }, m, [], { ...DEFAULT_SELECT, minprofit: 100 }).cls, 'deal');
 
 // --- Команды ---
 check('/target', parseSelectArg('target', '/target'), { show: true });
@@ -88,7 +98,7 @@ check('день: 21:59', isNight(Date.UTC(2026, 10, 15, 20, 59)), false);
 // --- Текст продавцу: та же цена, что в карточке; без вопроса про iCloud ---
 {
   const median = { median: 400 };
-  const ev = evaluate(it({ price: 400, negotiable: true, description: 'muss weg', oldPrice: 450 }), median, [], [], { target: 20, haggle: 20, minprofit: null }, NOW);
+  const ev = evaluate(it({ price: 400, negotiable: true, description: 'muss weg', oldPrice: 450 }), median, [], { target: 20, haggle: 20, minprofit: null }, NOW);
   check('карточка: 400 € VB + срочность + снижение → 🤝 320 €', [ev.cls, ev.offer], ['haggle', 320]);
   const row = { model: 'iPhone 16 Pro', storage: '256 GB', price: 400, cur_price: null, s_offer: ev.offer, battery: null };
   const m = sellerMessages(row, 'Völschow');

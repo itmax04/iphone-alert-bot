@@ -1,0 +1,303 @@
+// Локальная проверка этапа «карточка»: страница объявления (301/410/сбой), аккаунт продавца, перевод кусками,
+// альбом + сообщение, лимит страниц за запуск, повторная оценка по полному тексту, аргументы в письме (node:sqlite).
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { MAX_PAGES_PER_RUN, fetchAdPage, sellerCheck, splitChunks, truncate, translate } from '../src/card.js';
+import { sellerMessages, priceArguments, encodeDefects, decodeDefects } from '../src/messages.js';
+import { saveMode } from '../src/settings.js';
+import { runFeed, nextState, pickNew, FEEDS } from '../src/feeds.js';
+import { defectsOf } from '../src/defects.js';
+import { scamAndDeal } from '../src/market.js';
+import { handleUpdate } from '../src/commands.js';
+
+let failed = 0;
+const check = (name, got, want) => {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (!ok) failed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `: получено ${JSON.stringify(got)}, ожидалось ${JSON.stringify(want)}`}`);
+};
+const quiet = async (fn) => {
+  const real = console.error;
+  console.error = () => {}; // ожидаемые ошибки
+  try {
+    return await fn();
+  } finally {
+    console.error = real;
+  }
+};
+
+const NOW = Date.now();
+const DAY = 86400000;
+const deDate = (daysAgo) => new Date(NOW - daysAgo * DAY).toISOString().slice(0, 10).split('-').reverse().join('.');
+const adPage = ({ title = 'iPhone 14 128GB', price = '350 €', desc = 'Hallo,<br />alles top.', since = deDate(900), photos = 7, extra = '' } = {}) => `
+<div id="viewad-main">${Array.from({ length: photos }, (_, i) => `<img data-imgsrc="https://img.kleinanzeigen.de/api/v1/prod-ads/images/aa/p${i}?rule=$_59.AUTO" id="viewad-image">`).join('')}
+<h1 id="viewad-title">${title}</h1><h2 id="viewad-price">${price}</h2>
+<p id="viewad-description-text">${desc}</p></div>
+<div id="viewad-contact" ><span>Aktiv seit ${since}</span><a>3 Anzeigen online</a></div>${extra}`;
+const response = (status, body = '', location = null) => ({ status, ok: status === 200, text: async () => body, headers: { get: () => location } });
+
+// --- Страница: статусы ---
+const item = { id: 'ka:555', url: 'https://www.kleinanzeigen.de/s-anzeige/x/555-173-1' };
+let seen = [];
+const serve = (...list) => {
+  seen = [];
+  globalThis.fetch = async (url) => {
+    seen.push(String(url));
+    const next = list.shift();
+    if (next instanceof Error) throw next;
+    return next;
+  };
+};
+serve(response(200, adPage()));
+check('страница: ok', (await fetchAdPage(item)).status, 'ok');
+serve(response(301, '', '/s-handy-telekom/c173'));
+check('301 на категорию — снято', [(await fetchAdPage(item)).status, seen.length], ['gone', 1]);
+serve(response(301, '', '/s-anzeige/neu/555-173-3331'), response(200, adPage()));
+check('301 на канонический адрес того же номера — живое', [(await fetchAdPage(item)).status, seen[1]], ['ok', 'https://www.kleinanzeigen.de/s-anzeige/neu/555-173-3331']);
+for (const [status, location] of [[302, '/sorry'], [307, '/s-handy-telekom/c173'], [301, '/consent']]) {
+  serve(response(status, '', location));
+  check(`${status} на ${location} — сбой, а не «снято»`, (await fetchAdPage(item)).status, 'error');
+}
+serve(response(410));
+check('410 — снято', (await fetchAdPage(item)).status, 'gone');
+serve(response(403));
+check('403 — сбой', (await fetchAdPage(item)).status, 'error');
+serve(response(200, '<html>Captcha</html>'));
+check('не страница объявления — сбой', (await fetchAdPage(item)).status, 'error');
+serve(response(200, adPage({ extra: '<script>showPausedVeil: false, showDeletedVeil: true,</script>' })));
+check('плашка «удалено» — снято', (await fetchAdPage(item)).status, 'gone');
+serve(new Error('сеть'));
+check('сеть упала — сбой', await quiet(async () => (await fetchAdPage(item)).status), 'error');
+serve(response(200, adPage({ desc: 'код &#99999999; цел' })));
+check('битая HTML-сущность не роняет разбор', (await fetchAdPage(item)).ad.description, 'код &#99999999; цел');
+
+// --- Аккаунт продавца ---
+const iso = (daysAgo) => new Date(NOW - daysAgo * DAY).toISOString().slice(0, 10);
+const market = { median: 600 };
+const who = (since, price = 500) => sellerCheck({ sellerSince: since, sellerAds: 3 }, price, market, NOW);
+check('аккаунт 10 дней — предупреждение', [Boolean(who(iso(10)).warning), who(iso(10)).likelyScam], [true, false]);
+check('аккаунт 10 дней и цена < 50 % медианы — вероятно обман', who(iso(10), 299).likelyScam, true);
+check('старый аккаунт и дешёвая цена — без пометки аккаунта', [who(iso(400), 200).warning, who(iso(400), 200).likelyScam], [null, false]);
+check('аккаунт 31 день — не новый', who(iso(31)).warning, null);
+check('даты нет — просим проверить', [who(null).warning, who(null).line.includes('не найдена')], [null, true]);
+
+// --- Перевод ---
+const long = `${'Das ist ein Satz über das Handy. '.repeat(30)}\n${'x'.repeat(800)}`;
+const chunks = splitChunks(long);
+check('куски не длиннее 350 и без потерь', [chunks.every((c) => c.length <= 350), chunks.join('').replace(/\s/g, '') === long.replace(/\s/g, '')], [true, true]);
+check('обрезка не рвёт эмодзи', /[\uD800-\uDBFF]…$/.test(truncate(`${'a'.repeat(8)}😀😀`, 10)), false);
+const ai = { run: async (model, { text }) => ({ translated_text: `RU(${text})` }) };
+check('перевод по кускам', await translate({ AI: ai }, 'Erster Satz.\nZweiter Satz.'), 'RU(Erster Satz. Zweiter Satz.)');
+let calls = 0;
+await translate({ AI: { run: async () => ({ translated_text: String(++calls) }) } }, 'Ein langer Satz hier. '.repeat(200));
+check('не больше 6 вызовов на описание', calls, 6);
+check('без привязки AI — null', await translate({}, 'Hallo'), null);
+check('сбой AI — null', await quiet(() => translate({ AI: { run: async () => { throw new Error('AI'); } } }, 'Hallo')), null);
+
+// --- Письмо ---
+check('коды дефектов туда и обратно', [encodeDefects(['back', 'battery']), decodeDefects('ba'), decodeDefects(undefined)], ['ba', ['back', 'battery'], []]);
+const row = { model: 'iPhone 14', storage: '128 GB', price: 400, s_offer: 300 };
+const plain = sellerMessages(row, 'Berlin');
+const argued = sellerMessages(row, 'Berlin', { facts: { defects: ['back', 'battery'], battery: 78, median: 350, days: 9, repairEur: 50 } });
+check('без фактов — шаблон как был', sellerMessages(row, 'Berlin', { facts: { defects: [] } }).deOffer, plain.deOffer);
+check('аргументы — только во втором варианте', [argued.de === plain.de, argued.deOffer.includes('Rückseite ist beschädigt')], [true, true]);
+check('все факты по-немецки', ['78 %', 'ca. 50 €', 'etwa 350 €', 'mindestens 9 Tagen', 'Wären Sie mit 300 € einverstanden?'].every((s) => argued.deOffer.includes(s)), true);
+check('перевод с теми же фактами', ['78 %', '50 €', '350 €', '9 дней'].every((s) => argued.ruOffer.includes(s)), true);
+check('медиана выше цены не называется', priceArguments({ median: 600, price: 400 }), []);
+check('процент без дефекта аккумулятора не называем (заряд, лимит)', [20, 75, 80].map((battery) => priceArguments({ battery })), [[], [], []]);
+for (const t of ['Panzerglas auf dem Display ist gesprungen, Display darunter wie neu', 'Die Hülle hat hinten einen Riss']) check(`аксессуар, не телефон: «${t}»`, defectsOf(t), []);
+check('дефект телефона при аксессуаре остаётся', [defectsOf('Rückseite gesprungen trotz Hülle'), defectsOf('Panzerglas drauf, Display gesprungen')], [['back'], ['display']]);
+const warn = (description) => scamAndDeal({ title: 'iPhone', description, price: 500 }, null).warnings.length;
+check('отрицание: не обман', warn('Keine Vorkasse. Bitte kein WhatsApp.'), 0);
+check('запятая не прячет признак', warn('Keine Abholung, nur Versand'), 1);
+
+// --- runFeed в режиме отправки (node:sqlite) ---
+const sqlite = new DatabaseSync(':memory:');
+sqlite.exec(readFileSync(new URL('../db/schema.sql', import.meta.url), 'utf8'));
+const run = (st) => {
+  const s = sqlite.prepare(st.sql);
+  return /^\s*(SELECT|WITH)/i.test(st.sql) ? s.all(...st.args) : s.run(...st.args);
+};
+const stmt = (sql, args = []) => ({
+  sql, args, bind: (...a) => stmt(sql, a), run: async () => run(stmt(sql, args)),
+  first: async () => run(stmt(sql, args))[0] ?? null, all: async () => ({ results: run(stmt(sql, args)) }),
+});
+const env = { DB: { prepare: (sql) => stmt(sql), batch: async (l) => l.forEach(run) }, TELEGRAM_TOKEN: 't', TELEGRAM_CHAT_ID: '1', AI: ai };
+sqlite.prepare("INSERT INTO market VALUES ('iPhone 14', '128 GB', 600, 520, 12, ?)").run(NOW);
+sqlite.prepare("INSERT INTO market VALUES ('_meta', '*', 0, 0, 0, ?)").run(NOW);
+
+const ad = (num, title = 'iPhone 14 128GB', price = 350) =>
+  `<article class="aditem" data-adid="${num}" data-href="/s-anzeige/x/${num}-173-1"><p>10115 Berlin</p><p>${price} €</p><script type="application/ld+json">${JSON.stringify({ title, description: '', contentUrl: 'https://img/list.jpg' })}</script></article>`;
+const old = Array.from({ length: 25 }, (_, i) => ad(10000 + i, 'iPhone 12 128GB', 300)).join('');
+let feedHtml = old;
+let pages = {}; // номер → ответ страницы объявления
+let opened = [];
+let telegram = [];
+let failMethod = null;
+globalThis.fetch = async (url, init) => {
+  const u = String(url);
+  if (u.includes('api.telegram.org')) {
+    const method = u.split('/').pop();
+    const body = JSON.parse(init.body);
+    if (method === failMethod) return { json: async () => ({ ok: false, description: 'fail' }) };
+    telegram.push({ method, ...body });
+    return { json: async () => ({ ok: true, result: { message_id: telegram.length } }) };
+  }
+  if (u.includes('kleinanzeigen.de/s-handy')) return { ok: true, status: 200, text: async () => `<ul id="srchrslt-adtable">${feedHtml}</ul>` };
+  const num = u.match(/\/(\d+)-173/)?.[1];
+  opened.push(Number(num));
+  return pages[num] ?? response(200, adPage());
+};
+const F = FEEDS.find((f) => f.id === 'ph-be');
+const row2 = (n) => sqlite.prepare('SELECT class, msg_id, next_at, price, battery, s_offer FROM items WHERE id = ?').get(`ka:${n}`);
+const feed = async (...ads) => {
+  feedHtml = ads.join('') + feedHtml;
+  opened = [];
+  telegram = [];
+  return runFeed(env, F);
+};
+await runFeed(env, F); // первый запуск — молча
+
+// Наблюдение: страницы не открываются.
+let r = await feed(ad(10100));
+check('наблюдение: страница не открывается', [r.matched, opened, telegram], [1, [], []]);
+
+await saveMode(env, 'send');
+// Невыгодное — без страницы.
+r = await feed(ad(10101, 'iPhone 14 128GB', 900));
+check('невыгодное: страница не открывается', [r.sent, opened.length], [0, 0]);
+
+// Выгодное: страница → альбом из 5 фото без звука, затем сообщение с описанием, переводом и кнопками.
+r = await feed(ad(10102));
+const [message, album] = telegram;
+check('отправка: сообщение, затем альбом ответом на него', [r.sent, telegram.map((t) => t.method), album.reply_parameters], [1, ['sendMessage', 'sendMediaGroup'], { message_id: 1 }]);
+check('альбом: 5 фото JPG, подпись у первого, без звука', [album.media.length, album.media[0].media.endsWith('/p0?rule=$_59.JPG'), album.media[0].caption, album.media[1].caption, album.disable_notification],
+  [5, true, 'iPhone 14 · 128 GB · 350 €', undefined, true]);
+check('сообщение: продавец, DE и RU, кнопки', [message.text.includes('👤 продавец на Kleinanzeigen с'), message.text.includes('🇩🇪 Hallo,\nalles top.'), message.text.includes('🇷🇺 RU('), message.reply_markup.inline_keyboard[0][0].callback_data],
+  [true, true, true, 'lt:ka:10102']);
+check('сообщение: msg_id — у сообщения с кнопками', row2(10102).msg_id, 1);
+
+// Лимит страниц: из трёх выгодных за запуск — MAX_PAGES_PER_RUN, третье в следующий запуск; невыгодное не ждёт.
+r = await feed(ad(10110), ad(10111), ad(10112), ad(10113, 'iPhone 14 128GB', 900));
+check(`лимит: ${MAX_PAGES_PER_RUN} страницы за запуск`, [r.sent, opened, row2(10112), row2(10113).class], [2, [10110, 10111], undefined, 'high']);
+opened = [];
+telegram = [];
+r = await runFeed(env, F);
+check('отложенное приходит в следующий запуск', [r.unseen, r.sent, opened], [1, 1, [10112]]);
+
+// Полный текст страницы меняет оценку.
+pages = { 10120: response(200, adPage({ price: '350 €', desc: 'Festpreis.<br />Das Rückglas ist gesprungen, Akku 78%.' })) };
+await feed(ad(10120));
+check('дефект и аккумулятор — из полного описания', [telegram[0].text.includes('🔧 задняя крышка'), telegram[0].text.includes('🔋 Akku 78%'), row2(10120).battery], [true, true, 78]);
+check('дефектное — не в «давно висят», коды дефектов в кнопке', [row2(10120).next_at, telegram[0].reply_markup.inline_keyboard[0][0].callback_data], [null, 'lt:ka:10120|bah']);
+telegram = [];
+await handleUpdate(env, { callback_query: { id: 'q', data: 'lt:ka:10120|bah', message: { chat: { id: 1 } } } });
+const letter = telegram.find((t) => t.method === 'sendMessage').text;
+check('кнопка «✍️»: аргументы по фактам', [letter.includes('Rückseite ist beschädigt'), letter.includes('Akkukapazität bei 78 %')], [true, true]);
+
+// Цена на странице выросла — уже не выгодно.
+pages = { 10130: response(200, adPage({ price: '900 €' })) };
+r = await feed(ad(10130));
+check('цена со страницы: не присылаем, записываем класс', [r.matched, r.sent, telegram.length, row2(10130).class, row2(10130).msg_id, row2(10130).price], [0, 0, 0, 'high', null, 900]);
+
+// Новый аккаунт: пометка и выход из очереди «давно висят».
+pages = { 10140: response(200, adPage({ since: deDate(5) })), 10141: response(200, adPage({ since: deDate(5), price: '250 €' })) };
+await feed(ad(10140), ad(10141, 'iPhone 14 128GB', 250));
+const texts = telegram.filter((t) => t.method === 'sendMessage').map((t) => t.text);
+check('новый аккаунт: 🚨, но присылаем', [texts.length, texts[0].includes('аккаунту продавца меньше месяца'), texts[0].includes('ВЕРОЯТНО ОБМАН'), row2(10140).next_at], [2, true, false, null]);
+check('новый аккаунт + < 50 % медианы: «вероятно обман»', texts[1].startsWith('🚨🚨🚨 <b>ВЕРОЯТНО ОБМАН'), true);
+
+// Снято — молча; страница не открылась — прежняя карточка с пометкой.
+pages = { 10150: response(410), 10151: response(403) };
+r = await feed(ad(10150), ad(10151));
+check('снятое не присылаем и запоминаем', [r.sent, row2(10150)], [1, undefined]);
+check('сбой страницы: одно фото из ленты и пометка', [telegram.map((t) => t.method), telegram[0].caption.includes('страница объявления не открылась'), telegram[0].photo], [['sendPhoto'], true, 'https://img/list.jpg']);
+check('после — новых нет', (await runFeed(env, F)).unseen, 0);
+
+// Фото не загрузились — сообщение всё равно уходит. Сообщение не ушло — повтор.
+pages = {};
+failMethod = 'sendMediaGroup';
+r = await quiet(() => feed(ad(10160)));
+check('сбой альбома: сообщение уходит', [r.sent, telegram.map((t) => t.method)], [1, ['sendMessage']]);
+failMethod = 'sendMessage';
+r = await quiet(() => feed(ad(10161)));
+check('сбой сообщения: не запоминаем, альбом не дублируется', [r.sent, row2(10161), telegram.length], [0, undefined, 0]);
+failMethod = null;
+check('повтор доставляет', (await runFeed(env, F)).sent, 1);
+
+// Галерея не разобралась — фото из ленты.
+pages = { 10165: response(200, adPage({ photos: 0 })) };
+await feed(ad(10165));
+check('без фото на странице — фото из ленты', [telegram.map((t) => t.method), telegram[1].photo], [['sendMessage', 'sendPhoto'], 'https://img/list.jpg']);
+
+// Отложенный номер (вышел с задержкой, ниже остальных) не уходит под порог.
+const late = { floor: 0, recent: Array.from({ length: 40 }, (_, i) => 961 + i), page: 1, pending: 0 };
+check('порог ниже отложенного номера', pickNew(nextState(late, 3, [1001, 1002], 500), [500, 1001, 1002]), [500]);
+check('без отложенных порог растёт как раньше', nextState(late, 2, [1001, 1002]).floor, 962);
+
+// Состояние пишется сразу после отправки: обрыв запуска (CPU) не присылает карточку повторно.
+const batch = env.DB.batch;
+env.DB.batch = async (list) => {
+  if (list.some((s) => s.sql.includes('INSERT INTO stats'))) throw new Error('обрыв до конца запуска');
+  return batch(list);
+};
+pages = {};
+await feed(ad(10180)).catch(() => {});
+env.DB.batch = batch;
+check('обрыв после отправки: объявление записано', row2(10180)?.msg_id != null, true);
+telegram = [];
+r = await runFeed(env, F);
+check('обрыв после отправки: повторной карточки нет', [r.unseen, telegram.length], [0, 0]);
+
+// «Online не меньше N дней» — только по последней успешной перепроверке, а не по сегодняшней дате.
+const letterFor = async (set) => {
+  sqlite.prepare(`UPDATE items SET sent_at = ?, ${set} WHERE id = 'ka:10180'`).run(NOW - 20 * DAY);
+  telegram = [];
+  await handleUpdate(env, { callback_query: { id: 'q', data: 'lt:ka:10180', message: { chat: { id: 1 } } } });
+  return telegram.find((t) => t.method === 'sendMessage').text.match(/mindestens (\d+) Tagen/)?.[1] ?? null;
+};
+check('не перепроверялось — дни не называем', await letterFor('checked_at = NULL, gone = 0'), null);
+check('перепроверено на 10-й день — «не меньше 10»', await letterFor(`checked_at = ${NOW - 10 * DAY}, gone = 0`), '10');
+check('снято — дни не называем', await letterFor(`checked_at = ${NOW - 10 * DAY}, gone = 1`), null);
+
+// Обрыв после промежуточной записи не забывает, что страница ленты была переполнена.
+const many = Array.from({ length: 25 }, (_, i) => ad(10200 + i));
+env.DB.batch = async (list) => {
+  if (list.some((s) => s.sql.includes('INSERT INTO stats'))) throw new Error('обрыв до конца запуска');
+  return batch(list);
+};
+await feed(...many).catch(() => {});
+env.DB.batch = batch;
+check('обрыв при переполнении: pending сохранён', sqlite.prepare("SELECT pending FROM feeds WHERE feed = 'ph-be'").get().pending, 1);
+sqlite.prepare("UPDATE feeds SET pending = 0, page = 1, floor = 10224 WHERE feed = 'ph-be'").run();
+
+for (const t of ['Keine Abholung nur Versand', 'Ohne Abholung nur Versand', 'Abholung nicht möglich nur Versand']) check(`обман без запятой: «${t}»`, warn(t), 1);
+for (const t of ['Keine Vorkasse', 'Kein Interesse an WhatsApp', 'Bitte kein Kontakt über WhatsApp', 'Keine Zahlung per Vorkasse']) check(`отрицание: «${t}»`, warn(t), 0);
+for (const [t, want] of [
+  ['Hülle ist dabei Rückseite hat einen Riss', ['back']],
+  ['Die Hülle hat nichts gebracht Rückseite gebrochen', ['back']],
+  ['Das Panzerglas ist gesprungen und das Display auch', ['display']],
+  ['Das Schutzglas hat leider nichts gebracht Display gesprungen', ['display']],
+]) check(`дефект рядом с аксессуаром: «${t}»`, defectsOf(t), want);
+
+// Заряд и лимит зарядки не выдаём за ёмкость: процент идёт в письмо только с пометкой «h» в кнопке.
+for (const [num, desc] of [[10300, 'Akku ist schwach. Akku 20% geladen'], [10301, 'Akku schwach, Ladelimit Akku auf 80%']]) {
+  sqlite.prepare("UPDATE feeds SET pending = 0, page = 1 WHERE feed = 'ph-be'").run();
+  pages = { [num]: response(200, adPage({ desc })) };
+  await feed(ad(num));
+  const data = telegram[0]?.reply_markup.inline_keyboard[0][0].callback_data;
+  telegram = [];
+  await handleUpdate(env, { callback_query: { id: 'q', data, message: { chat: { id: 1 } } } });
+  const text = telegram.find((t) => t.method === 'sendMessage').text;
+  check(`«${desc}»: в письме нет процента ёмкости`, [text.includes('Akkukapazität'), text.includes('Akku ist schwach')], [false, true]);
+}
+
+// Самая длинная карточка укладывается в лимит Telegram, перевод без AI не ломает отправку.
+delete env.AI;
+pages = { 10400: response(200, adPage({ desc: 'Sehr langer Text <b>& "Zeichen" '.repeat(300), since: deDate(3), photos: 1, price: '200 €' })) };
+await feed(ad(10400, 'iPhone 14 128GB', 200));
+const visible = telegram[0].text.replace(/<[^>]+>/g, '').replace(/&(amp|lt|gt);/g, 'x');
+check('одно фото — sendPhoto; без AI — пометка; текст ≤ 4096', [telegram.map((t) => t.method), telegram[0].text.includes('перевод не получен'), visible.length <= 4096], [['sendMessage', 'sendPhoto'], true, true]);
+
+console.log(failed ? `\n${failed} FAILED` : '\nALL PASS');
+process.exit(failed ? 1 : 0);

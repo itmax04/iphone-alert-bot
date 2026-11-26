@@ -40,19 +40,29 @@ Cloudflare Worker (JS, ES-модули, без сборки) для закупк
 2. Изменения схемы (последняя — `007_stale.sql`): новый файл `db/migrations/00N_*.sql` **и** то же в `db/schema.sql`; применить
    `npx wrangler d1 execute iphone-alert-bot --remote --file db/migrations/00N_*.sql` (с разрешения владельца).
 3. Команды Telegram: `COMMANDS` в `src/commands.js` → после публикации `GET /setup?key=…`.
-4. Настройки владельца (`/mode`, `/price`, `/sell`, `/target`, `/haggle`, `/minprofit`) живут в `settings` (D1) — не зашивай их в код.
+4. Настройки владельца (`/mode`, `/price`, `/sell`, `/defect`, `/fee`, `/target`, `/haggle`, `/minprofit`) живут в `settings` (D1) — не зашивай их в код.
    Потолок `/price` не переноси в адрес ленты (`preis:150:N`): `prices` и медиана должны видеть весь рынок.
 
 ## Проверка (обязательно перед тем, как сказать «готово»)
 
 ```bash
 for f in src/*.js scripts/*.js; do node --check "$f"; done
-node scripts/test_models.js && node scripts/test_market.js && node scripts/test_feeds.js && node scripts/test_select.js && node scripts/test_stale.js && node scripts/test_found.js && node scripts/test_price.js
+node scripts/test_models.js && node scripts/test_market.js && node scripts/test_feeds.js && node scripts/test_select.js && node scripts/test_stale.js && node scripts/test_found.js && node scripts/test_price.js && node scripts/test_defects.js && node scripts/test_card.js && node scripts/test_adpage.js
 npm run check                      # живые страницы всех 20 лент
 npm run deploy
 npm run tail                       # cron-запуски: outcome ok, без exceptions, cpuTime ≈ ≤ 10–15 мс
 curl "https://iphone-alert-bot.<subdomain>.workers.dev/run?key=$(cat .run_key)&feed=ph-be&debug=1"
 ```
+
+## Карточка (`src/card.js`, `src/adpage.js`)
+
+- Страницу объявления открывать **только для того, что присылается** (✅/🤝 в режиме `send`), не больше `MAX_PAGES_PER_RUN`
+  (2) за запуск: это CPU и подзапросы (на карточку до 2 страниц, 6 вызовов AI, 3 вызова Telegram). Лишнее не запоминается
+  в `done`. Поднимаешь лимит — сначала замер `cpuTime`.
+- Дефекты — только по немецкому тексту; переводу m2m100 не верить. Куски перевода не удлинять: ответ молча обрезается.
+- Фото брать только из галереи до `viewad-title`, «Aktiv seit» — только из блока `id="viewad-contact" `. Для Telegram — `.JPG`.
+- В письме продавцу — только факты, подтверждённые объявлением или настройками владельца.
+- Меняешь разбор страницы — добавь случай в `scripts/test_adpage.js`; поведение отправки — в `scripts/test_card.js`.
 
 ## «Давно висят» (`src/stale.js`)
 

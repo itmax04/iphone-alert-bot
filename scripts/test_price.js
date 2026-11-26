@@ -86,7 +86,7 @@ check('runFeed: «прислал бы» = 2', all("SELECT sent FROM stats WHERE 
 
 // --- Пометка в сообщении ---
 const ev = { cls: 'haggle', offer: 485, percent: 10, reasons: ['VB'], marginEur: 115, marginPct: 23.7 };
-const insight = (cap) => ({ warnings: [], tags: [], ev, cap, market: null, margin: null });
+const insight = (cap) => ({ warnings: [], tags: [], defects: [], ev, cap, market: null, ua: null });
 const item = { price: 540, negotiable: true, title: 'iPhone 14', location: 'Berlin' };
 const rec = { model: 'iPhone 14', variant: '128 GB' };
 check('сообщение: «в бюджет только после торга»', formatItem(item, F, rec, null, insight(500)).includes('💶 В бюджет 500 € — только после торга'), true);

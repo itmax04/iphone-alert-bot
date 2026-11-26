@@ -7,6 +7,7 @@
 
 import { identifyQuery } from './catalog.js';
 import { DEFAULT_SELECT } from './select.js';
+import { DEFECT_TYPES } from './defects.js';
 
 const DEFAULT = { min: null, max: null, groups: {}, models: {} };
 
@@ -61,14 +62,15 @@ export function priceCap(filter, model, group) {
 }
 
 /**
- * Причина отказа по цене или null. maxHaggle — наибольший возможный запас торга, %: объявление дороже потолка
- * не отсеивается сразу, если после торга цена может в него войти (окончательно решает budgetReject после evaluate).
+ * Причина отказа по цене или null. maxHaggle — наибольший возможный запас торга, %, defectEur — скидка за дефект
+ * в предложении: объявление дороже потолка не отсеивается сразу, если после торга цена может в него войти
+ * (окончательно решает budgetReject после evaluate).
  */
-export function priceRejectReason(item, model, filter, group, maxHaggle = 0) {
+export function priceRejectReason(item, model, filter, group, maxHaggle = 0, defectEur = 0) {
   if (item.price == null) return null;
   if (filter.min != null && item.price < filter.min) return `${item.price} € < ${filter.min} €`;
   const cap = priceCap(filter, model, group);
-  if (cap != null && Math.round((item.price * (1 - maxHaggle / 100)) / 5) * 5 > cap) return `${item.price} € > ${cap} €`;
+  if (cap != null && Math.round((item.price * (1 - maxHaggle / 100) - defectEur) / 5) * 5 > cap) return `${item.price} € > ${cap} €`;
   return null;
 }
 
@@ -134,8 +136,120 @@ export function applyPriceCommand(text, current) {
   return { error: 'Не понял. Примеры: /price 600 · /price 100-600 · /price 15 Pro 550 · /price off' };
 }
 
+// --- Чистая маржа UA: комиссия OLX и скидки за дефект (settings, key = 'ua') ---
+
+// help.olx.ua: частный продавец, OLX Доставка — 2 % + 20 ₴, не больше 499 ₴.
+export const DEFAULT_FEE = { percent: 2, fixed: 20, max: 499 };
+
+export async function getUaSettings(env) {
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'ua'").first();
+  const v = row ? JSON.parse(row.value) : {};
+  return { fee: v.fee ?? DEFAULT_FEE, defect: v.defect ?? {} };
+}
+
+export function saveUaSettings(env, ua) {
+  return env.DB.prepare("INSERT INTO settings (key, value) VALUES ('ua', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(JSON.stringify(ua))
+    .run();
+}
+
+/** Строки команды: список в одном сообщении (по строке на позицию, можно через «;», с маркерами «•» и повтором /команды). */
+function commandLines(text, re) {
+  return text
+    .split(/[\n;]+/)
+    .map((l) => l.trim().replace(re, '').replace(/^[•*]\s*/, '').replace(/\s*≈\s*[\d\s]+€$/, '').trim())
+    .filter(Boolean);
+}
+
 /**
- * Разбор команды /sell (цены продажи в Украине, в гривнах). Возвращает { table, message } или { error }.
+ * Разбор /defect (скидка с цены продажи за дефект, ₴). Возвращает { defect, message, errors } или { error }.
+ *   /defect · /defect back 2500 · /defect display off · /defect off · несколько строк сразу
+ */
+export function applyDefectCommand(text, current) {
+  const lines = commandLines(text, /^\/defect(@\w+)?/i);
+  let defect = { ...current };
+  if (!lines.length) return { defect, message: null, errors: [] };
+  if (lines.length === 1 && /^(off|сброс|reset)$/i.test(lines[0])) return { defect: {}, message: 'Все скидки за дефекты убраны.', errors: [] };
+  const done = [];
+  const errors = [];
+  for (const line of lines) {
+    const m = line.match(/^(.+?)(?:\s*[—–:=-]\s*|\s+)([1-9]\d{1,5}|off)\s*(₴|грн|uah)?$/i);
+    const type = m && Object.keys(DEFECT_TYPES).find((k) => DEFECT_TYPES[k].words.includes(m[1].trim().toLowerCase()));
+    if (!type) {
+      errors.push(line);
+      continue;
+    }
+    const { name } = DEFECT_TYPES[type];
+    if (/off/i.test(m[2])) {
+      delete defect[type];
+      done.push(`${name}: скидка убрана.`);
+    } else {
+      defect[type] = parseInt(m[2], 10);
+      done.push(`${name}: −${defect[type].toLocaleString('ru-RU')} ₴.`);
+    }
+  }
+  if (!done.length) return { error: `Не понял «${errors[0]}». Пример: /defect back 2500 · типы: back, display, battery, face` };
+  return { defect, message: done.join('\n'), errors };
+}
+
+/** /fee · /fee 2 20 499 (процент, фиксированная часть ₴, максимум ₴) · /fee off · /fee default. */
+export function applyFeeCommand(text, current) {
+  const args = text.replace(/^\/fee(@\w+)?/i, '').trim().toLowerCase();
+  if (!args) return { fee: current, message: null };
+  if (/^(off|выкл|0)$/.test(args)) return { fee: { percent: 0, fixed: 0, max: 0 }, message: 'Комиссия не вычитается.' };
+  if (/^(default|reset|сброс)$/.test(args)) return { fee: { ...DEFAULT_FEE }, message: 'Комиссия по умолчанию.' };
+  const m = args.match(/^(\d{1,2}(?:[.,]\d{1,2})?)\s*%?\s+(\d{1,4})\s+(\d{1,5})$/);
+  const fee = m && { percent: parseFloat(m[1].replace(',', '.')), fixed: parseInt(m[2], 10), max: parseInt(m[3], 10) };
+  if (!fee || fee.percent > 50 || fee.max < fee.fixed) {
+    return { error: 'Не понял. Пример: /fee 2 20 499 (процент, фиксированная часть ₴, максимум ₴) · /fee off · /fee default' };
+  }
+  return { fee, message: 'Комиссия сохранена.' };
+}
+
+export const describeFee = (fee) => (fee.max > 0 ? `${String(fee.percent).replace('.', ',')}% + ${fee.fixed} ₴, не больше ${fee.max} ₴` : 'не вычитается');
+
+export function describeDefects(defect) {
+  return Object.entries(DEFECT_TYPES)
+    .map(([k, t]) => `• ${t.name} (<code>${k}</code>) — ${defect[k] != null ? `−${defect[k].toLocaleString('ru-RU')} ₴` : 'не задана'}`)
+    .join('\n');
+}
+
+// Цена — от 1 000 ₴ и не с нуля. С пробелом («32 000») — но «256 900» это память и чужое число, а не цена.
+const SELL_LINE =
+  /^(.+?)(?:\s*[—–:=]\s*|\s+-\s+|,?\s+)([1-9]\d{3,5}|(?!(?:64|128|256|512)\D)[1-9]\d{0,2}[ \u00a0\u202f]\d{3}|off)\s*(₴|грн|uah)?$/i;
+const MEMORY_RE = /(?<![\d./])(?:64|128|256|512)(?![\d./])|\d\s*[gt]b(?![a-z])/i;
+
+/**
+ * Разбор одной позиции /sell. Меняет table; возвращает текст результата или { error }.
+ */
+function applySellLine(line, table) {
+  // Цена не начинается с нуля: иначе «32 000» прочиталось бы как модель «… 32» за 0 ₴.
+  const m = line.match(SELL_LINE);
+  if (!m) return { error: 'Не понял: нужна цена от 1 000 ₴ в конце. Пример: /sell 15 Pro 256 32000' };
+  const name = m[1].replace(/(\d)\s*гб(?![а-я])/gi, '$1 GB').replace(/(\d)\s*тб(?![а-я])/gi, '$1 TB').replace(/,(?=\s)/g, ' ');
+  const q = identifyQuery(name);
+  if (!q) return { error: `Не понял модель «${m[1]}». Пример: /sell 15 Pro 256 32000 · список моделей: /models` };
+  // Лучше переспросить, чем молча сохранить цену не туда: от неё зависит отбор.
+  if ((name.match(/\d{4,}/g) || []).some((n) => !/^(20[12]\d|1024|2048)$/.test(n))) return { error: `Две цены или лишнее число в «${line}» — оставьте одну цену.` };
+  // У MacBook «18GB» — это RAM из ключа модели, а не потерянная память.
+  const ram = q.model.startsWith('MacBook') && q.model.match(/(\d+)GB$/)?.[1];
+  const rest = ram ? name.replace(new RegExp(`\\b${ram}\\s*gb`, 'i'), '') : name;
+  if (!q.variant && MEMORY_RE.test(rest)) return { error: `Не разобрал память в «${m[1]}». Пример: /sell 15 Pro 256 32000` };
+  const { model } = q;
+  const storage = q.variant || '*';
+  const key = `${model}|${storage}`;
+  const label = `${model}${storage === '*' ? ' (любой вариант)' : ` ${storage}`}`;
+  if (/off/i.test(m[2])) {
+    delete table[key];
+    return `${label}: удалено.`;
+  }
+  table[key] = parseInt(m[2].replace(/\D/g, ''), 10);
+  return `${label}: продаю за ${table[key].toLocaleString('ru-RU')} ₴.`;
+}
+
+/**
+ * Разбор команды /sell (цены продажи в Украине, в гривнах). Возвращает { table, message, errors } или { error }.
+ * Можно списком: по позиции в строке; непонятые строки — в errors, остальные сохраняются.
  *   /sell                      — показать
  *   /sell 15 Pro 256 32000     — iPhone 15 Pro 256 GB продаю за 32 000 ₴
  *   /sell 13 Pro 15500         — для любого объёма памяти
@@ -145,25 +259,24 @@ export function applyPriceCommand(text, current) {
  *   /sell off                  — очистить таблицу
  */
 export function applySellCommand(text, current) {
-  const args = text.replace(/^\/sell(@\w+)?/i, '').replace(/^продажа/i, '').trim();
+  const lines = commandLines(text, /^(\/sell(@\w+)?|продажа)/i);
   const table = { ...current };
-  if (!args) return { table, message: null };
-  if (/^(off|сброс|reset)$/i.test(args)) return { table: {}, message: 'Таблица цен продажи очищена.' };
-
-  const m = args.match(/^(.+?)\s+(\d{3,6}|off)\s*(₴|грн|uah)?$/i);
-  if (!m) return { error: 'Не понял. Пример: /sell 15 Pro 256 32000' };
-  const q = identifyQuery(m[1]);
-  if (!q) return { error: `Не понял модель «${m[1]}». Пример: /sell 15 Pro 256 32000 · список моделей: /models` };
-  const { model } = q;
-  const storage = q.variant || '*';
-  const key = `${model}|${storage}`;
-  const label = `${model}${storage === '*' ? ' (любой вариант)' : ` ${storage}`}`;
-  if (/off/i.test(m[2])) {
-    delete table[key];
-    return { table, message: `${label}: удалено.` };
+  if (!lines.length) return { table, message: null, errors: [] };
+  if (lines.length === 1 && /^(off|сброс|reset)$/i.test(lines[0])) return { table: {}, message: 'Таблица цен продажи очищена.', errors: [] };
+  const done = [];
+  const errors = [];
+  let firstError = null;
+  for (const line of lines) {
+    const r = applySellLine(line, table);
+    if (typeof r === 'string') done.push(r);
+    else {
+      errors.push(line);
+      firstError ??= r.error;
+    }
   }
-  table[key] = parseInt(m[2], 10);
-  return { table, message: `${label}: продаю за ${table[key].toLocaleString('ru-RU')} ₴.` };
+  if (!done.length) return { error: firstError };
+  const message = done.length > 10 ? `Обновлено позиций: ${done.length}.` : done.join('\n');
+  return { table, message, errors };
 }
 
 export function describeSellTable(table, rate) {

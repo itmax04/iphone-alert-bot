@@ -7,8 +7,8 @@
 
 import { parseNumber } from './kleinanzeigen.js';
 import { FIXED_RE, round5, DEFAULT_SELECT } from './select.js';
-import { marketMedian } from './market.js';
-import { getSelect } from './settings.js';
+import { marketMedian, getSellTable, sellPriceUah, eurRate, uaBasis } from './market.js';
+import { getSelect, getUaSettings } from './settings.js';
 import { sendText, escapeHtml } from './telegram.js';
 
 const DAY = 24 * 3600 * 1000;
@@ -80,7 +80,9 @@ export function parseListing(html) {
   const priceText = at === -1 ? '' : html.slice(at, at + 160).replace(/&nbsp;|\s+/g, ' ');
   const m = priceText.match(/>\s*([\d.,]+)\s*€/);
   const d = html.indexOf('id="viewad-description-text"');
-  const desc = d === -1 ? '' : html.slice(d, d + 8000);
+  const end = d === -1 ? -1 : html.indexOf('</p>', d);
+  // Только само описание: дальше идёт остальная страница.
+  const desc = d === -1 ? '' : html.slice(d, end === -1 ? d + 8000 : end);
   return { price: m ? parseNumber(m[1]) : null, negotiable: /VB/.test(priceText), fixed: FIXED_RE.test(desc) };
 }
 
@@ -88,7 +90,7 @@ export function parseListing(html) {
 
 /**
  * Открывает самое «просроченное» объявление очереди. Возвращает { id, outcome } или null, если очередь пуста.
- * outcome: gone | live | error. 4 запроса D1: очередь, медиана, настройки, запись.
+ * outcome: gone | live | error. До 7 запросов D1: очередь, медиана, настройки, /sell, курс, комиссия, запись.
  */
 export async function recheckOne(env, now = Date.now()) {
   const row = await env.DB.prepare(
@@ -119,11 +121,17 @@ export async function recheckOne(env, now = Date.now()) {
     return { id: row.id, outcome: 'error', status: r.status };
   }
 
-  const [market, sel] = await Promise.all([marketMedian(env, row.model, row.storage), getSelect(env)]);
+  const [market, sel, sellTable] = await Promise.all([marketMedian(env, row.model, row.storage), getSelect(env), getSellTable(env)]);
+  // Есть цена /sell — считаем, как при отборе: вместо медианы чистая выручка (в очереди только объявления без дефектов).
+  let value = market?.median;
+  if (sellPriceUah(sellTable, row.model, row.storage) != null) {
+    const [rate, uaSettings] = await Promise.all([eurRate(env), getUaSettings(env)]);
+    value = uaBasis(row.model, row.storage, [], sellTable, rate, uaSettings)?.revenueEur ?? value;
+  }
   const price = listing.price;
   const days = Math.floor((now - row.sent_at) / DAY);
   const dropped = price != null && row.price != null && price < row.price;
-  const res = staleOffer({ price, median: market?.median, days, dropped, fixed: listing.fixed }, sel);
+  const res = staleOffer({ price, median: value, days, dropped, fixed: listing.fixed }, sel);
   await update(
     'cur_price = ?, checked_at = ?, check_n = ?, gone = 0, next_at = ?, s_offer = ?, s_pct = ?',
     price,

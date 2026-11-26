@@ -8,11 +8,14 @@
 
 import { fetchFeed, parseArticle } from './kleinanzeigen.js';
 import { recognize, batteryOf, tagsOf } from './filters.js';
-import { getPriceFilter, priceRejectReason, priceCap, budgetReject, getMode, getSelect } from './settings.js';
-import { eurRate, getSellTable, marginOf, recordPrice, marketMedian, scamAndDeal } from './market.js';
+import { getPriceFilter, priceRejectReason, priceCap, budgetReject, getMode, getSelect, getUaSettings } from './settings.js';
+import { DEFECT_TYPES, defectsOf, isHealthFigure, lockWarning } from './defects.js';
+import { eurRate, getSellTable, uaBasis, recordPrice, marketMedian, scamAndDeal } from './market.js';
 import { evaluate, SEND_CLASSES } from './select.js';
 import { staleCandidateAt } from './stale.js';
 import { sendText, sendItem, escapeHtml } from './telegram.js';
+import { MAX_PAGES_PER_RUN, fetchAdPage, withPage, sellerCheck, describeAd, descriptionBlocks, sendCard } from './card.js';
+import { encodeDefects } from './messages.js';
 
 export const REGIONS = [
   { key: 'be', slug: 'berlin', loc: 'l3331', name: 'Berlin' },
@@ -79,15 +82,18 @@ export function pickNew(state, nums) {
   return [...new Set(nums)].filter((n) => n > state.floor && !known.has(n)).sort((a, b) => a - b);
 }
 
+const overflowed = (state, unseen) => Boolean(state.pending) || unseen >= (state.page === 1 ? OVERFLOW_FIRST : OVERFLOW_NEXT);
+
 /**
  * Состояние после проверки. unseen — число новых на странице, done — обработанные номера.
- * Необработанные (лимит за запуск, сбой отправки) не запоминаются и придут в следующий раз.
+ * Необработанные (лимит за запуск, сбой отправки) не запоминаются и придут в следующий раз;
+ * oldestLeft — наименьший из них: порог не поднимается выше, иначе вышедшее с задержкой потерялось бы.
  */
-export function nextState(state, unseen, done) {
+export function nextState(state, unseen, done, oldestLeft = Infinity) {
   let recent = [...state.recent, ...done].sort(desc);
   let { floor, page } = state;
   // pending: страница была переполнена, но обработана не вся (лимит за запуск) — помним, что после неё нужна следующая.
-  const more = Boolean(state.pending) || unseen >= (page === 1 ? OVERFLOW_FIRST : OVERFLOW_NEXT);
+  const more = overflowed(state, unseen);
   let pending = 0;
   if (done.length < unseen) {
     pending = more ? 1 : 0; // остаёмся на этой же странице
@@ -97,7 +103,7 @@ export function nextState(state, unseen, done) {
     page = 1;
   }
   if (page === 1) {
-    if (recent.length > RECENT_KEEP) floor = Math.max(floor, recent[RECENT_KEEP]);
+    if (recent.length > RECENT_KEEP) floor = Math.max(floor, Math.min(recent[RECENT_KEEP], oldestLeft - 1));
     recent = recent.filter((n) => n > floor);
   } else {
     recent = recent.slice(0, RECENT_MAX);
@@ -154,11 +160,12 @@ export function bahnUrl(place) {
   return `https://www.bahn.de/buchung/fahrplan/suche#sts=true&so=Rostock%20Hbf&zo=${encodeURIComponent(place)}`;
 }
 
-/** Кнопки под объявлением. */
-export function itemKeyboard(item, feed) {
+/** Кнопки под объявлением. defects едут в кнопке «✍️»: по ним строятся аргументы в тексте продавцу. */
+export function itemKeyboard(item, feed, defects = [], health = false) {
+  const facts = `${encodeDefects(defects)}${health && defects.includes('battery') ? 'h' : ''}`;
   return {
     inline_keyboard: [
-      [{ text: '✍️ Написать продавцу', callback_data: `lt:${item.id}` }],
+      [{ text: '✍️ Написать продавцу', callback_data: `lt:${item.id}${facts ? `|${facts}` : ''}` }],
       [{ text: '🔗 Открыть', url: item.url }, { text: '🚆 Дорога', url: bahnUrl(placeOf(item, feed)) }],
     ],
   };
@@ -169,23 +176,36 @@ export function formatItem(item, feed, rec, battery, insight) {
     .filter(Boolean)
     .join(' · ');
   const lines = [];
-  if (insight.warnings.length) lines.push('🚨 <b>ОСТОРОЖНО: возможен обман</b>');
-  const ev = insight.ev;
-  if (ev.cls === 'deal') lines.push(`✅ <b>Уже выгодно: маржа +${ev.marginPct}% (+${ev.marginEur} €)</b>`);
+  // page — данные страницы объявления (src/card.js); в наблюдении и при сбое загрузки их нет.
+  const { page } = insight;
+  if (page?.likelyScam) lines.push('🚨🚨🚨 <b>ВЕРОЯТНО ОБМАН: новый аккаунт и цена в 2+ раза ниже обычной</b> 🚨🚨🚨');
+  else if (insight.warnings.length) lines.push('🚨 <b>ОСТОРОЖНО: возможен обман или блокировка</b>');
+  const { ev, ua } = insight;
+  const margin = ua ? 'чистая маржа' : 'маржа';
+  if (ev.cls === 'deal') lines.push(`✅ <b>Уже выгодно: ${margin} +${ev.marginPct}% (+${ev.marginEur} €)</b>`);
   if (ev.cls === 'haggle') {
     lines.push(
       `🤝 <b>Выгодно после торга: предложите ${ev.offer} €</b>`,
-      `при ${ev.offer} € маржа +${ev.marginPct}% (+${ev.marginEur} €) · запас торга ~${ev.percent}% (${escapeHtml(ev.reasons.join(', '))})`,
+      `при ${ev.offer} € ${margin} +${ev.marginPct}% (+${ev.marginEur} €) · запас торга ~${ev.percent}%` +
+        `${ev.reasons.length ? ` (${escapeHtml(ev.reasons.join(', '))})` : ''}${ev.defectEur ? ` + ${ev.defectEur} € за дефект` : ''}`,
     );
     if (insight.cap != null && item.price > insight.cap) lines.push(`💶 В бюджет ${insight.cap} € — только после торга`);
   }
   lines.push(`${feed.group.icon} <b>${escapeHtml(head)}</b>`, escapeHtml(item.title), `📍 ${escapeHtml(item.location || feed.region.name)} · ${escapeHtml(feed.name)}`);
   if (battery) lines.push(`🔋 Akku ${battery}%`);
-  if (insight.margin) {
-    const m = insight.margin;
+  if (ua) {
+    const uah = (n) => `${n.toLocaleString('ru-RU')} ₴`;
     lines.push(
-      `${m.marginEur >= 0 ? '📈' : '📉'} По /sell: ≈ ${m.marginEur} € (продажа ${m.sellUah.toLocaleString('ru-RU')} ₴ ≈ ${m.sellEur} € − покупка ${item.price} €)`,
+      `🇺🇦 ${uah(ua.sellUah)}${ua.dedUah ? ` − дефекты ${uah(ua.dedUah)}` : ''} − OLX ${uah(ua.feeUah)} ≈ ${Math.round(ua.revenueEur)} €` +
+        (item.price != null ? ` · по цене объявления ${Math.round(ua.revenueEur - item.price)} €` : ''),
     );
+  } else {
+    lines.push('ℹ️ нет цены OLX (/sell) — сравниваю с медианой Kleinanzeigen');
+  }
+  for (const d of insight.defects) {
+    // Без цены /sell скидки не участвуют в расчёте — просто называем дефект.
+    const note = ua?.unpriced.includes(d) ? ` — скидка не задана, маржа её не учитывает (/defect ${d} …)` : '';
+    lines.push(`🔧 ${DEFECT_TYPES[d].name}${note}`);
   }
   if (insight.market) {
     const d = insight.dealPercent;
@@ -194,15 +214,43 @@ export function formatItem(item, feed, rec, battery, insight) {
   }
   for (const w of insight.warnings) lines.push(`🚨 ${escapeHtml(w)}`);
   for (const tag of insight.tags) lines.push(escapeHtml(tag));
+  if (page) lines.push(escapeHtml(page.seller), ...(page.reserved ? ['⏸ в заголовке «Reserviert» — возможно, уже зарезервировано'] : []), ...descriptionBlocks(page));
+  if (insight.pageNote) lines.push(escapeHtml(insight.pageNote));
   return lines.join('\n');
 }
 
 // --- Проверка ленты ---
 
-// Лимиты бесплатного тарифа: 50 подзапросов и 50 запросов D1 на запуск. На объявление — до 2 вызовов Telegram,
-// чтение медианы и 2 записи; обычно новых 0–2, лимит нужен только после простоя (остальные — в следующий запуск).
+// Лимиты бесплатного тарифа: 50 подзапросов и 50 запросов D1 на запуск. На объявление — чтение медианы и 2 записи
+// (плюс 5 чтений настроек и курс на запуск). Присылаемое — ещё до 2 запросов страницы, 6 переводов и 3 вызовов Telegram,
+// поэтому карточек за запуск не больше MAX_PAGES_PER_RUN (src/card.js); при сбое страницы — до 2 вызовов Telegram.
+// Обычно новых 0–2, лимиты нужны после простоя (остальные — в следующий запуск).
 const MAX_SEND_PER_RUN = 6;
 const MAX_WATCH_PER_RUN = 12;
+
+/**
+ * Оценка объявления по тому тексту, что есть (из ленты, а перед отправкой — со страницы).
+ * null — не проходит /price. risky — дефект или признаки обмана: в «давно висят» не берём.
+ */
+async function assess(env, feed, item, rec, ctx) {
+  // Дефекты — по немецкому тексту (src/defects.js).
+  const text = `${item.title}\n${item.description}`;
+  const battery = batteryOf(text);
+  const defects = defectsOf(text, battery);
+  const ua = uaBasis(rec.model, rec.variant, defects, ctx.sellTable, ctx.rate, ctx.uaSettings);
+  if (priceRejectReason(item, rec.model, ctx.priceFilter, feed.group.key, ctx.sel.haggle, ua?.defectEur ?? 0)) return null;
+  const market = await marketMedian(env, rec.model, rec.variant);
+  const { warnings, dealPercent } = scamAndDeal(item, market);
+  const lock = lockWarning(text);
+  if (lock) warnings.push(lock);
+  const tags = tagsOf(item, rec);
+  const ev = evaluate(item, market, tags, ctx.sel, ctx.now, ua);
+  // Потолок /price — по цене, которую реально заплатить (для 🤝 — по предложению после торга).
+  const cap = priceCap(ctx.priceFilter, rec.model, feed.group.key);
+  if (budgetReject(item, ev, cap)) return null;
+  const risky = warnings.length > 0 || defects.length > 0 || tags.some((t) => t.startsWith('🔧'));
+  return { battery, health: isHealthFigure(text), defects, ua, market, warnings, dealPercent, tags, ev, cap, risky };
+}
 
 export async function runFeed(env, feed) {
   const state = await getFeedState(env, feed);
@@ -242,14 +290,17 @@ export async function runFeed(env, feed) {
   let matched = 0;
   if (unseen.length) {
     const byNum = new Map(articles.map((a) => [a.num, a]));
-    const [mode, priceFilter, sel] = await Promise.all([getMode(env), getPriceFilter(env), getSelect(env)]);
+    const [mode, priceFilter, sel, sellTable, uaSettings] = await Promise.all([getMode(env), getPriceFilter(env), getSelect(env), getSellTable(env), getUaSettings(env)]);
     const send = mode === 'send';
-    const [sellTable, rate] = send ? await Promise.all([getSellTable(env), eurRate(env)]) : [{}, null];
+    // От /sell зависит класс, поэтому курс нужен и в наблюдении; пустая таблица — курс не запрашиваем.
+    const rate = Object.keys(sellTable).length ? await eurRate(env) : null;
     const silent = isNight(now);
+    const ctx = { priceFilter, sel, sellTable, uaSettings, rate, now };
+    let pages = 0;
 
     // Полностью разбираем только новые объявления — это экономит большую часть процессорного времени.
     for (const num of unseen.slice(0, send ? MAX_SEND_PER_RUN : MAX_WATCH_PER_RUN)) {
-      const item = parseArticle(byNum.get(num));
+      let item = parseArticle(byNum.get(num));
       const rec = recognize(item.title, item.description);
       if (!rec) {
         done.push(num); // модель не распознана — не присылаем
@@ -258,28 +309,55 @@ export async function runFeed(env, feed) {
       // Цены всех распознанных — в статистику рынка (даже если по фильтру цены не пришлём).
       const priceWrite = recordPrice(env, item, rec.model, rec.variant, now);
       if (priceWrite) writes.push(priceWrite);
-      if (priceRejectReason(item, rec.model, priceFilter, feed.group.key, sel.haggle)) {
+      let a = await assess(env, feed, item, rec, ctx);
+      if (!a) {
         done.push(num);
         continue;
       }
-      const battery = batteryOf(`${item.title} ${item.description}`);
-      const market = await marketMedian(env, rec.model, rec.variant);
-      const { warnings, dealPercent } = scamAndDeal(item, market);
-      const tags = tagsOf(item, rec);
-      const ev = evaluate(item, market, tags, warnings, sel, now);
-      // Потолок /price — по цене, которую реально заплатить (для 🤝 — по предложению после торга).
-      const cap = priceCap(priceFilter, rec.model, feed.group.key);
-      if (budgetReject(item, ev, cap)) {
-        done.push(num);
-        continue;
+
+      // Только то, что собираемся прислать (✅/🤝): открываем страницу объявления и оцениваем заново по полному тексту.
+      let ad = null;
+      let seller = null;
+      let pageNote = null;
+      if (send && SEND_CLASSES.includes(a.ev.cls)) {
+        if (pages >= MAX_PAGES_PER_RUN) continue; // номер не запоминаем — возьмём в следующий запуск
+        pages += 1;
+        const res = await fetchAdPage(item);
+        if (res.status === 'gone') {
+          done.push(num); // уже снято — присылать нечего
+          continue;
+        }
+        if (res.status === 'ok') {
+          ad = res.ad;
+          item = withPage(item, ad);
+          a = await assess(env, feed, item, rec, ctx);
+          if (!a) {
+            done.push(num);
+            continue;
+          }
+          seller = sellerCheck(ad, item.price, a.market, now);
+          if (seller.warning) {
+            a.warnings.push(seller.warning);
+            a.risky = true;
+          }
+        } else {
+          pageNote = '⚠️ страница объявления не открылась: продавец, фото и полный текст не проверены';
+        }
       }
+
+      const { battery, ua, market, ev, risky } = a;
       const wanted = SEND_CLASSES.includes(ev.cls); // ✅ уже выгодно или 🤝 выгодно после торга
       let msgId = null;
       if (send && wanted) {
-        const margin = marginOf(item, rec.model, rec.variant, sellTable, rate);
         try {
-          // Днём со звуком, ночью без.
-          const res = await sendItem(env, formatItem(item, feed, rec, battery, { market, margin, warnings, dealPercent, ev, tags, cap }), item.image, itemKeyboard(item, feed), silent);
+          const page = ad && { seller: seller.line, likelyScam: seller.likelyScam, reserved: ad.reserved, ...(await describeAd(env, ad.description)) };
+          const text = formatItem(item, feed, rec, battery, { ...a, page, pageNote });
+          const markup = itemKeyboard(item, feed, a.defects, a.health);
+          // Днём со звуком, ночью без. Без страницы — прежний вид: одно фото из ленты с подписью.
+          const caption = [rec.model, rec.variant, item.price != null ? `${item.price} €` : null].filter(Boolean).join(' · ');
+          const res = ad
+            ? await sendCard(env, { text, photos: ad.photos, fallback: item.image, caption, markup, silent })
+            : await sendItem(env, text, item.image, markup, silent);
           msgId = res?.result?.message_id ?? null;
           sent += 1;
         } catch (e) {
@@ -290,16 +368,21 @@ export async function runFeed(env, feed) {
       done.push(num);
       if (wanted) matched += 1;
       // items: все оценённые объявления с классом; msg_id — только у присланных.
-      writes.push(
-        env.DB.prepare(
+      const itemWrite = env.DB.prepare(
           `INSERT OR REPLACE INTO items (id, city, model, storage, battery, price, negotiable, title, location, url, sent_at, msg_id, class, next_at, s_offer)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).bind(item.id, feed.id, rec.model, rec.variant, battery, item.price, item.negotiable ? 1 : 0, item.title.slice(0, 200), item.location, item.url, now, msgId, ev.cls, staleCandidateAt(item, market, ev.cls, sel, now), ev.cls === 'haggle' ? ev.offer : null),
-      );
+        ).bind(item.id, feed.id, rec.model, rec.variant, battery, item.price, item.negotiable ? 1 : 0, item.title.slice(0, 200), item.location, item.url, now, msgId, ev.cls, risky ? null : staleCandidateAt(item, ua ? { median: ua.revenueEur } : market, ev.cls, sel, now), ev.cls === 'haggle' ? ev.offer : null);
+      // Карточка уже в чате — запоминаем сразу: обрыв запуска (CPU) не должен прислать её повторно.
+      // Порог и страницу не трогаем, их считает nextState в конце; pending — чтобы после обрыва не забыть про переполнение
+      // (новых в следующий раз будет меньше порога). Не больше MAX_PAGES_PER_RUN лишних batch за запуск.
+      const midState = { ...state, pending: overflowed(state, unseen.length) ? 1 : 0, recent: [...state.recent, ...done] };
+      if (msgId != null) await env.DB.batch([itemWrite, saveState(env, midState)]);
+      else writes.push(itemWrite);
     }
   }
 
-  const next = nextState(state, unseen.length, done);
+  const handled = new Set(done);
+  const next = nextState(state, unseen.length, done, unseen.find((n) => !handled.has(n))); // unseen — по возрастанию
   // «Прислано» — число ✅ и 🤝; в режиме наблюдения — сколько прислали бы.
   writes.push(saveState(env, next), statsUpsert(env, feed, { sent: matched }));
   await env.DB.batch(writes);

@@ -55,15 +55,33 @@ export function sellPriceUah(table, model, storage) {
   return table[`${model}|${storage || '*'}`] ?? table[`${model}|*`] ?? null;
 }
 
+/** Комиссия OLX с цены продажи, ₴: percent % + fixed, не больше max. */
+export function olxFee(priceUah, fee) {
+  if (priceUah <= 0) return 0;
+  return Math.min(Math.round((priceUah * fee.percent) / 100 + fee.fixed), fee.max);
+}
+
 /**
- * Маржа «чисто перепродажа»: цена продажи в Украине (по курсу НБУ) минус цена покупки.
- * @returns {{ marginEur, sellUah, sellEur }|null}
+ * Выручка от перепродажи в Украине: цена /sell − скидки за дефекты − комиссия OLX, по курсу НБУ.
+ * Доставку и растаможку не вычитаем. null — нет цены /sell или курса (тогда отбор по медиане).
+ * @param defects ключи типов из src/defects.js; ua — { fee, defect } (getUaSettings).
+ * @returns {{ revenueEur, sellUah, dedUah, feeUah, defectEur, unpriced: string[] }|null}
+ *   unpriced — найденные дефекты без скидки /defect (маржа их не учитывает).
  */
-export function marginOf(item, model, storage, table, rate) {
+export function uaBasis(model, storage, defects, table, rate, ua) {
   const sellUah = sellPriceUah(table, model, storage);
-  if (sellUah == null || item.price == null || !rate?.uahPerEur) return null;
-  const sellEur = Math.round(sellUah / rate.uahPerEur);
-  return { marginEur: Math.round(sellEur - item.price), sellUah, sellEur };
+  if (sellUah == null || !rate?.uahPerEur) return null;
+  const dedUah = defects.reduce((sum, d) => sum + (ua.defect[d] ?? 0), 0);
+  const netUah = Math.max(0, sellUah - dedUah);
+  const feeUah = olxFee(netUah, ua.fee);
+  return {
+    revenueEur: (netUah - feeUah) / rate.uahPerEur,
+    sellUah,
+    dedUah,
+    feeUah,
+    defectEur: Math.round(dedUah / rate.uahPerEur),
+    unpriced: defects.filter((d) => ua.defect[d] == null),
+  };
 }
 
 // --- Медиана рынка (все увиденные объявления той же модели и памяти за 30 дней) ---
@@ -180,6 +198,18 @@ const SCAM_PHRASES = [
   ['bin beruflich unterwegs', 'продавец «в командировке»'],
 ];
 
+// «Keine Vorkasse», «bitte kein WhatsApp». Знаки препинания не пропускаем: «keine Abholung, nur Versand» — признак.
+// Между отрицанием и признаком — только связки: «keine Abholung nur Versand» остаётся признаком.
+const SCAM_NEGATION = /(?<![a-zäöü])(?:kein\w*|ohne|nicht)\s+(?:(?:interesse|an|per|via|über|auf|bitte|zahlung|bezahlung|kontakt|anfragen|nachrichten)\s+){0,3}$/;
+
+/** Фраза есть в тексте хотя бы раз без отрицания перед ней. */
+function claimed(text, phrase) {
+  for (let at = text.indexOf(phrase); at !== -1; at = text.indexOf(phrase, at + 1)) {
+    if (!SCAM_NEGATION.test(text.slice(Math.max(0, at - 40), at))) return true;
+  }
+  return false;
+}
+
 /**
  * @returns {{ warnings: string[], dealPercent: number|null }}
  *   dealPercent — на сколько % дешевле медианы (отрицательное — дороже).
@@ -188,7 +218,7 @@ export function scamAndDeal(item, market) {
   const warnings = [];
   const text = `${item.title} ${item.description}`.toLowerCase();
   for (const [phrase, label] of SCAM_PHRASES) {
-    if (text.includes(phrase) && !warnings.includes(label)) warnings.push(label);
+    if (!warnings.includes(label) && claimed(text, phrase)) warnings.push(label);
   }
   let dealPercent = null;
   if (market && item.price != null) {

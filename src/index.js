@@ -10,7 +10,7 @@ import { fetchFeed, feedUrl, parseArticle } from './kleinanzeigen.js';
 import { recognize } from './filters.js';
 import { describeSellTable } from './settings.js';
 import { eurRate, getSellTable, recomputeMarket } from './market.js';
-import { handleUpdate, statsText, COMMANDS } from './commands.js';
+import { handleUpdate, statsText, splitText, COMMANDS } from './commands.js';
 import { FEEDS, CRON_FAST, feedFor, runFeed, berlinDay } from './feeds.js';
 import { isRecheckSlot, recheckOne, staleReport, expireQueue } from './stale.js';
 import { sendText, call, escapeHtml } from './telegram.js';
@@ -36,12 +36,11 @@ function berlinParts(date = new Date()) {
 
 async function sellReminder(env) {
   const [table, rate] = await Promise.all([getSellTable(env), eurRate(env)]);
-  await sendText(
-    env,
+  const parts = splitText(
     `🗓 <b>Понедельник: проверьте цены продажи на OLX</b>\nБот считает маржу по этой таблице, курс НБУ сегодня: ${rate?.uahPerEur ?? '?'} ₴ за €.\n\n` +
       `${escapeHtml(describeSellTable(table, rate))}\n\nИзменить: <code>/sell 15 Pro 256 32000</code>`,
-    { disable_notification: true },
   );
+  for (const part of parts) await sendText(env, part, { disable_notification: true });
 }
 
 async function dailyReport(env) {
