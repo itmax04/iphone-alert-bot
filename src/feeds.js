@@ -134,11 +134,29 @@ export function berlinDay(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
 }
 
-function statsUpsert(env, feed, { errors = 0, sent = 0 }) {
+// Счётчики дня по оценённым объявлениям (src/daystats.js): те же, что колонки stats.
+const COUNTERS = ['deals', 'haggles', 'suspicious', 'suspicious_good', 'defective', 'assessed'];
+
+/** Учесть объявление, которое записывается в items: a — итоговая оценка (assess). */
+function countItem(counts, a) {
+  const good = SEND_CLASSES.includes(a.ev.cls);
+  counts.assessed += 1;
+  if (a.ev.cls === 'deal') counts.deals += 1;
+  if (a.ev.cls === 'haggle') counts.haggles += 1;
+  if (a.warnings.length) {
+    counts.suspicious += 1;
+    if (good) counts.suspicious_good += 1;
+  }
+  if (a.defects.length || a.tags.some((t) => t.startsWith('🔧'))) counts.defective += 1;
+}
+
+// now — время начала запуска (то же, что items.sent_at): день счётчиков и топа не расходится на стыке суток.
+function statsUpsert(env, feed, now, { errors = 0, sent = 0, counts = {} }) {
   return env.DB.prepare(
-    `INSERT INTO stats (day, city, checks, errors, sent) VALUES (?, ?, 1, ?, ?)
-     ON CONFLICT(day, city) DO UPDATE SET checks = checks + 1, errors = errors + excluded.errors, sent = sent + excluded.sent`,
-  ).bind(berlinDay(), feed.id, errors, sent);
+    `INSERT INTO stats (day, city, checks, errors, sent, ${COUNTERS.join(', ')}) VALUES (?, ?, 1, ?, ?, ${COUNTERS.map(() => '?').join(', ')})
+     ON CONFLICT(day, city) DO UPDATE SET checks = checks + 1, errors = errors + excluded.errors, sent = sent + excluded.sent,
+       ${COUNTERS.map((c) => `${c} = ${c} + excluded.${c}`).join(', ')}`,
+  ).bind(berlinDay(new Date(now)), feed.id, errors, sent, ...COUNTERS.map((c) => counts[c] ?? 0));
 }
 
 // --- Оценка и сообщение ---
@@ -282,7 +300,7 @@ export async function runFeed(env, feed) {
       }).catch(() => {});
       state.alerted = 1;
     }
-    await env.DB.batch([saveState(env, state), statsUpsert(env, feed, { errors: 1 })]);
+    await env.DB.batch([saveState(env, state), statsUpsert(env, feed, now, { errors: 1 })]);
     return { feed: feed.id, error: state.last_error };
   }
 
@@ -292,7 +310,7 @@ export async function runFeed(env, feed) {
 
   // Первая проверка ленты: запоминаем текущие объявления молча — присылаем только новые.
   if (!state.initialized) {
-    await env.DB.batch([saveState(env, initState(state, nums)), statsUpsert(env, feed, {})]);
+    await env.DB.batch([saveState(env, initState(state, nums)), statsUpsert(env, feed, now, {})]);
     return { feed: feed.id, initialized: true, items: articles.length };
   }
 
@@ -301,6 +319,7 @@ export async function runFeed(env, feed) {
   const done = [];
   let sent = 0;
   let matched = 0;
+  const counts = Object.fromEntries(COUNTERS.map((c) => [c, 0]));
   if (unseen.length) {
     const byNum = new Map(articles.map((a) => [a.num, a]));
     const [mode, priceFilter, sel, sellTable, uaSettings] = await Promise.all([getMode(env), getPriceFilter(env), getSelect(env), getSellTable(env), getUaSettings(env)]);
@@ -380,11 +399,12 @@ export async function runFeed(env, feed) {
       }
       done.push(num);
       if (wanted) matched += 1;
+      countItem(counts, a);
       // items: все оценённые объявления с классом; msg_id — только у присланных.
       const itemWrite = env.DB.prepare(
-          `INSERT OR REPLACE INTO items (id, city, model, storage, battery, price, negotiable, title, location, url, sent_at, msg_id, class, next_at, s_offer)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).bind(item.id, feed.id, rec.model, rec.variant, battery, item.price, item.negotiable ? 1 : 0, item.title.slice(0, 200), item.location, item.url, now, msgId, ev.cls, risky ? null : staleCandidateAt(item, ua ? { median: ua.revenueEur } : market, ev.cls, sel, now), ev.cls === 'haggle' ? ev.offer : null);
+          `INSERT OR REPLACE INTO items (id, city, model, storage, battery, price, negotiable, title, location, url, sent_at, msg_id, class, next_at, s_offer, m_pct, m_eur)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(item.id, feed.id, rec.model, rec.variant, battery, item.price, item.negotiable ? 1 : 0, item.title.slice(0, 200), item.location, item.url, now, msgId, ev.cls, risky ? null : staleCandidateAt(item, ua ? { median: ua.revenueEur } : market, ev.cls, sel, now), ev.cls === 'haggle' ? ev.offer : null, ev.marginPct ?? null, ev.marginEur ?? null);
       // Карточка уже в чате — запоминаем сразу: обрыв запуска (CPU) не должен прислать её повторно.
       // Порог и страницу не трогаем, их считает nextState в конце; pending — чтобы после обрыва не забыть про переполнение
       // (новых в следующий раз будет меньше порога). Не больше MAX_PAGES_PER_RUN лишних batch за запуск.
@@ -397,7 +417,7 @@ export async function runFeed(env, feed) {
   const handled = new Set(done);
   const next = nextState(state, unseen.length, done, unseen.find((n) => !handled.has(n))); // unseen — по возрастанию
   // «Прислано» — число ✅ и 🤝; в режиме наблюдения — сколько прислали бы.
-  writes.push(saveState(env, next), statsUpsert(env, feed, { sent: matched }));
+  writes.push(saveState(env, next), statsUpsert(env, feed, now, { sent: matched, counts }));
   await env.DB.batch(writes);
   return { feed: feed.id, page: state.page, items: articles.length, unseen: unseen.length, matched, sent, nextPage: next.page };
 }

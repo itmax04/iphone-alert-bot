@@ -10,8 +10,9 @@ import { fetchFeed, feedUrl, parseArticle } from './kleinanzeigen.js';
 import { recognize } from './filters.js';
 import { describeSellTable } from './settings.js';
 import { eurRate, getSellTable, recomputeMarket } from './market.js';
-import { handleUpdate, statsText, splitText, COMMANDS } from './commands.js';
-import { FEEDS, CRON_FAST, feedFor, runFeed, berlinDay } from './feeds.js';
+import { handleUpdate, splitText, COMMANDS } from './commands.js';
+import { sendDailySummary } from './daystats.js';
+import { FEEDS, CRON_FAST, feedFor, runFeed } from './feeds.js';
 import { isRecheckSlot, recheckOne, staleReport, expireQueue } from './stale.js';
 import { sendText, call, escapeHtml } from './telegram.js';
 
@@ -43,10 +44,6 @@ async function sellReminder(env) {
   for (const part of parts) await sendText(env, part, { disable_notification: true });
 }
 
-async function dailyReport(env) {
-  await sendText(env, `📊 <b>Итоги дня</b>\n\n${await statsText(env, berlinDay())}`);
-}
-
 export default {
   async scheduled(event, env) {
     const date = new Date(event.scheduledTime);
@@ -57,7 +54,7 @@ export default {
 
     const { hour, minute } = berlinParts(date);
     if (hour === DAILY_REPORT_HOUR && minute === 0) {
-      await dailyReport(env).catch((e) => console.error('report failed', e));
+      await sendDailySummary(env).catch((e) => console.error('report failed', e));
       await staleReport(env).catch((e) => console.error('stale report failed', e));
     }
     const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Berlin', weekday: 'short' }).format(date);
@@ -104,7 +101,7 @@ export default {
     if (url.pathname === '/run') {
       const id = url.searchParams.get('feed');
       if (id === 'report') {
-        await dailyReport(env);
+        await sendDailySummary(env);
         return Response.json({ report: 'sent' });
       }
       if (id === 'stale') return Response.json(await staleReport(env)); // отчёт «давно висят» сейчас

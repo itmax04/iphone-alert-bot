@@ -1,4 +1,4 @@
-// Команды и кнопки Telegram: /feeds (ленты: просмотр и выключение), /mode, /price, /sell, /stats, сообщения продавцам.
+// Команды и кнопки Telegram: /feeds (ленты: просмотр и выключение), /mode, /price, /sell, /stats (src/daystats.js), сообщения продавцам.
 
 import { feedUrl } from './kleinanzeigen.js';
 import { getPriceFilter, savePriceFilter, applyPriceCommand, describePriceFilter, applySellCommand, describeSellTable, getMode, saveMode, getSelect, saveSelect, getUaSettings, saveUaSettings, applyDefectCommand, applyFeeCommand, describeDefects, describeFee } from './settings.js';
@@ -9,8 +9,8 @@ import { FEEDS, GROUPS, getFeedState, frequencyOf, berlinDay } from './feeds.js'
 import { call, sendText, escapeHtml } from './telegram.js';
 import { olxReport, olxText, olxHead } from './olx.js';
 import { parseFoundArgs, decodeFilter, showFound, DEFAULT_FILTER, encodeFilter } from './found.js';
+import { sendDayStats, showDayStats } from './daystats.js';
 
-const HOUR = 3600 * 1000;
 const FEED_ITEMS_LIMIT = 8;
 
 export const COMMANDS = [
@@ -25,21 +25,12 @@ export const COMMANDS = [
   { command: 'fee', description: 'Комиссия OLX' },
   { command: 'price', description: 'Фильтр цены' },
   { command: 'models', description: 'Какие модели распознаю и как их называть' },
-  { command: 'stats', description: 'Статистика за сегодня' },
+  { command: 'stats', description: 'Статистика за день: /stats, /stats вчера, /stats 28.11' },
   { command: 'help', description: 'Что умеет бот' },
 ];
 
 function berlinTime(ts) {
   return ts ? new Date(ts).toLocaleString('de-DE', { timeZone: 'Europe/Berlin', dateStyle: 'short', timeStyle: 'short' }) : '—';
-}
-
-/** Начало сегодняшнего дня по Берлину, мс. */
-function berlinDayStart(now = Date.now()) {
-  const [h, m, sec] = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
-    .format(new Date(now))
-    .split(':')
-    .map(Number);
-  return now - (((h % 24) * 60 + m) * 60 + sec) * 1000;
 }
 
 async function feedsMenu(env) {
@@ -277,47 +268,6 @@ async function commandSelect(env, name, text) {
   await sendText(env, `✅ Сохранено. Действует на новые объявления.\n\n${describeSelect(next)}`);
 }
 
-const CLASS_LINES = [
-  ['deal', '✅ уже выгодно'],
-  ['haggle', '🤝 выгодно после торга'],
-  ['low', '▫️ не выше медианы, но цели нет'],
-  ['high', '▫️ выше медианы'],
-  ['nomed', '❔ медианы пока нет'],
-  ['flag', '🧩 аксессуар'],
-];
-
-export async function statsText(env, day) {
-  const today = day === berlinDay();
-  const [mode, statRows, stateRows, classRows] = await Promise.all([
-    getMode(env),
-    env.DB.prepare('SELECT * FROM stats WHERE day = ?').bind(day).all(),
-    env.DB.prepare('SELECT feed, last_ok, muted FROM feeds').all(),
-    // Разбивка по классам — только за сегодня (items хранит время, а не день).
-    today ? env.DB.prepare('SELECT class, COUNT(*) AS n FROM items WHERE sent_at >= ? GROUP BY class').bind(berlinDayStart()).all() : { results: [] },
-  ]);
-  const byFeed = Object.fromEntries(statRows.results.map((r) => [r.city, r]));
-  const states = Object.fromEntries(stateRows.results.map((s) => [s.feed, s]));
-  const word = mode === 'send' ? 'прислано' : 'прислал бы';
-  const total = FEEDS.reduce((sum, f) => sum + (byFeed[f.id]?.sent || 0), 0);
-  const out = [`${mode === 'send' ? '📬 Прислано объявлений' : '👀 Наблюдение: прислал бы объявлений'}: <b>${total}</b>`];
-
-  const classes = Object.fromEntries(classRows.results.map((r) => [r.class, r.n]));
-  const classLines = CLASS_LINES.filter(([key]) => classes[key]).map(([key, label]) => `${label}: ${classes[key]}`);
-  if (classLines.length) out.push(classLines.join('\n'));
-
-  for (const g of GROUPS) {
-    const lines = [`<b>${g.icon} ${g.name}</b>`];
-    for (const f of FEEDS.filter((x) => x.group === g)) {
-      const r = byFeed[f.id] || { checks: 0, errors: 0, sent: 0 };
-      const st = states[f.id] || {};
-      const icon = st.muted ? '🔕' : st.last_ok && Date.now() - st.last_ok < HOUR ? '✅' : '❌';
-      lines.push(`${icon} ${escapeHtml(f.region.name)}: ${word} ${r.sent}, проверок ${r.checks}${r.errors ? `, ошибок ${r.errors}` : ''}`);
-    }
-    out.push(lines.join('\n'));
-  }
-  return out.join('\n\n');
-}
-
 function commandModels(env) {
   return sendText(
     env,
@@ -356,7 +306,7 @@ async function commandHelp(env) {
       '<b>Команды</b>\n/found — давно висящие, 7+ и 14+ дней (<code>/found 14 be mac</code>)\n/feeds — ленты: последние объявления, выключить/включить\n/mode — наблюдение (только считать) или отправка\n' +
       '/target — цель маржи, %\n/haggle — максимальный запас торга, %\n/minprofit — минимальная маржа в €\n' +
       '/sell — ваши цены продажи в Украине (₴, можно списком)\n/defect — скидки за дефект (₴)\n/fee — комиссия OLX\n/price — фильтр цены (общий и по моделям)\n' +
-      '/models — какие модели распознаю\n/stats — статистика за сегодня\n\n' +
+      '/models — какие модели распознаю\n/stats — статистика за день (<code>/stats вчера</code>, <code>/stats 28.11</code>)\n\n' +
       'Каждый вечер в 21:00 — итоги дня.',
   );
 }
@@ -376,6 +326,7 @@ export async function handleUpdate(env, update) {
       if (FEEDS.some((x) => x.id === arg)) await toggleMute(env, arg);
       return feedCard(env, arg, q.message);
     }
+    if (kind === 'st') return showDayStats(env, arg, q.message);
     if (kind === 'fd') return showFound(env, decodeFilter(arg), q.message);
     if (kind === 'lt') return sendSellerMessage(env, arg);
     if (kind === 'olx') return sendOlxReport(env, arg, q.message);
@@ -396,6 +347,6 @@ export async function handleUpdate(env, update) {
   if (cmd === '/fee') return commandFee(env, text);
   if (['/models', 'модели'].includes(cmd)) return commandModels(env);
   if (['/target', '/haggle', '/minprofit'].includes(cmd)) return commandSelect(env, cmd.slice(1), text);
-  if (['/stats', 'стат', '/стат'].includes(cmd)) return sendText(env, `📊 <b>Сегодня</b>\n\n${await statsText(env, berlinDay())}`);
+  if (['/stats', 'стат', '/стат'].includes(cmd)) return sendDayStats(env, text.replace(/^\S+/, ''));
   if (text) return commandHelp(env);
 }

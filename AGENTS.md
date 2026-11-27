@@ -40,7 +40,7 @@ Cloudflare Worker (JS, ES-модули, без сборки) для закупк
 1. Регион или группа: запись в `REGIONS` / `GROUPS` в `src/feeds.js` (`slug` и `loc` — из URL поиска Kleinanzeigen;
    без поискового слова адрес кончается на `c<категория><место>`, со словом — `<слово>/k0c<категория><место>`).
    Формат проверь обычным запросом (`node scripts/check.js <id>`). Первый запуск новой ленты — молчаливый.
-2. Изменения схемы (последняя — `007_stale.sql`): новый файл `db/migrations/00N_*.sql` **и** то же в `db/schema.sql`; применить
+2. Изменения схемы (последняя — `008_daystats.sql`): новый файл `db/migrations/00N_*.sql` **и** то же в `db/schema.sql`; применить
    `npx wrangler d1 execute iphone-alert-bot --remote --file db/migrations/00N_*.sql` (с разрешения владельца).
 3. Команды Telegram: `COMMANDS` в `src/commands.js` → после публикации `GET /setup?key=…`.
 4. Настройки владельца (`/mode`, `/price`, `/sell`, `/defect`, `/fee`, `/target`, `/haggle`, `/minprofit`) живут в `settings` (D1) — не зашивай их в код.
@@ -50,7 +50,7 @@ Cloudflare Worker (JS, ES-модули, без сборки) для закупк
 
 ```bash
 for f in src/*.js scripts/*.js; do node --check "$f"; done
-node scripts/test_models.js && node scripts/test_market.js && node scripts/test_feeds.js && node scripts/test_select.js && node scripts/test_stale.js && node scripts/test_found.js && node scripts/test_price.js && node scripts/test_defects.js && node scripts/test_card.js && node scripts/test_adpage.js && node scripts/test_olx.js
+node scripts/test_models.js && node scripts/test_market.js && node scripts/test_feeds.js && node scripts/test_select.js && node scripts/test_stale.js && node scripts/test_found.js && node scripts/test_price.js && node scripts/test_defects.js && node scripts/test_card.js && node scripts/test_adpage.js && node scripts/test_olx.js && node scripts/test_daystats.js
 npm run check                      # живые страницы всех 20 лент
 npm run deploy
 npm run tail                       # cron-запуски: outcome ok, без exceptions, cpuTime ≈ ≤ 10–15 мс
@@ -76,6 +76,14 @@ curl "https://iphone-alert-bot.<subdomain>.workers.dev/run?key=$(cat .run_key)&f
 - Сравниваем только б/у частников с той же моделью и вариантом по `identify`; сомнение — объявление не берём. Память телефонов — из поля
   `storage` OLX. Украинские/русские единицы и «13,6» приводит `normalizeTitle` (каталог и ключи ради OLX не меняй); новый случай —
   реальный заголовок в `scripts/test_olx.js`.
+
+## Статистика по дням (`src/daystats.js`)
+
+- Счётчики дня копит `runFeed` там же, где `matched` (объявление оценено и записывается в `items`), и пишет тем же
+  `statsUpsert` — без дополнительных запросов D1. `deals + haggles = sent`; `stats` не чистится.
+- День и в `stats`, и в топе — от `now` запуска. Границы суток — только `berlinDayRange` (сутки бывают 23 и 25 ч).
+- Топ — только запросом с `class IN ('deal','haggle')` и диапазоном `sent_at` (частичный индекс `items_good`).
+- Порядок выкладки: миграция 008 → deploy (иначе `runFeed` падает на отсутствующих колонках) → `/setup` (меню команд).
 
 ## «Давно висят» (`src/stale.js`)
 

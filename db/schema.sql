@@ -19,7 +19,13 @@ CREATE TABLE IF NOT EXISTS stats (
   city TEXT NOT NULL,           -- id ленты (исторически — город)
   checks INTEGER NOT NULL DEFAULT 0,
   errors INTEGER NOT NULL DEFAULT 0,
-  sent INTEGER NOT NULL DEFAULT 0,
+  sent INTEGER NOT NULL DEFAULT 0,      -- ✅ + 🤝 (в наблюдении — «прислал бы»)
+  deals INTEGER NOT NULL DEFAULT 0,           -- ✅
+  haggles INTEGER NOT NULL DEFAULT 0,         -- 🤝
+  suspicious INTEGER NOT NULL DEFAULT 0,      -- оценённые с 🚨
+  suspicious_good INTEGER NOT NULL DEFAULT 0, -- из них ✅/🤝
+  defective INTEGER NOT NULL DEFAULT 0,       -- оценённые с 🔧
+  assessed INTEGER NOT NULL DEFAULT 0,        -- распознано и прошло /price
   PRIMARY KEY (day, city)
 );
 CREATE TABLE IF NOT EXISTS items (
@@ -44,7 +50,9 @@ CREATE TABLE IF NOT EXISTS items (
   gone INTEGER NOT NULL DEFAULT 0,
   top_price REAL,
   s_offer REAL,
-  s_pct REAL
+  s_pct REAL,
+  m_pct REAL,                    -- маржа при отборе, % (топ за день, src/daystats.js)
+  m_eur REAL
 );
 CREATE INDEX IF NOT EXISTS items_city_sent ON items(city, sent_at);
 
@@ -79,3 +87,4 @@ CREATE INDEX IF NOT EXISTS prices_seen_at ON prices(seen_at);
 CREATE INDEX IF NOT EXISTS items_sent_at ON items(sent_at);
 CREATE INDEX IF NOT EXISTS items_next ON items(next_at) WHERE next_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS items_checked ON items(checked_at) WHERE checked_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS items_good ON items(sent_at) WHERE class IN ('deal','haggle');
