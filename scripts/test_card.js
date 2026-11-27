@@ -1,8 +1,8 @@
 // Локальная проверка этапа «карточка»: страница объявления (301/410/сбой), аккаунт продавца, перевод кусками,
-// альбом + сообщение, лимит страниц за запуск, повторная оценка по полному тексту, аргументы в письме (node:sqlite).
+// одно сообщение с коллажем и запасной путь без дублей, лимит страниц за запуск, повторная оценка по полному тексту, аргументы в письме (node:sqlite).
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { MAX_PAGES_PER_RUN, fetchAdPage, sellerCheck, splitChunks, truncate, translate } from '../src/card.js';
+import { MAX_PAGES_PER_RUN, fetchAdPage, sellerCheck, splitChunks, truncate, translate, richHtml } from '../src/card.js';
 import { sellerMessages, priceArguments, encodeDefects, decodeDefects } from '../src/messages.js';
 import { saveMode } from '../src/settings.js';
 import { runFeed, nextState, pickNew, FEEDS } from '../src/feeds.js';
@@ -133,14 +133,21 @@ let feedHtml = old;
 let pages = {}; // номер → ответ страницы объявления
 let opened = [];
 let telegram = [];
-let failMethod = null;
+let tried = []; // все вызовы Telegram по порядку, включая неудачные
+// метод → как он «ломается»: refuse (4xx), flood (429), server (502), timeout (нет ответа), html (ответ не JSON)
+let fail = {};
+const FAILURES = { refuse: [400, 'Bad Request'], flood: [429, 'Too Many Requests'], server: [502, 'Bad Gateway'] };
 globalThis.fetch = async (url, init) => {
   const u = String(url);
   if (u.includes('api.telegram.org')) {
     const method = u.split('/').pop();
     const body = JSON.parse(init.body);
-    if (method === failMethod) return { json: async () => ({ ok: false, description: 'fail' }) };
-    telegram.push({ method, ...body });
+    tried.push(method);
+    const how = fail[method];
+    if (how === 'timeout') throw new DOMException('timed out', 'TimeoutError');
+    if (how === 'html') return { status: 200, json: async () => { throw new SyntaxError('не JSON'); } };
+    if (how) return { json: async () => ({ ok: false, error_code: FAILURES[how][0], description: FAILURES[how][1] }) };
+    telegram.push({ method, ...body, signal: Boolean(init.signal) });
     return { json: async () => ({ ok: true, result: { message_id: telegram.length } }) };
   }
   if (u.includes('kleinanzeigen.de/s-handy')) return { ok: true, status: 200, text: async () => `<ul id="srchrslt-adtable">${feedHtml}</ul>` };
@@ -154,8 +161,11 @@ const feed = async (...ads) => {
   feedHtml = ads.join('') + feedHtml;
   opened = [];
   telegram = [];
+  tried = [];
   return runFeed(env, F);
 };
+const html = (m) => m.rich_message.html;
+const photosIn = (m) => [...html(m).matchAll(/<img src="([^"]*)"\/>/g)].map((x) => x[1]);
 await runFeed(env, F); // первый запуск — молча
 
 // Наблюдение: страницы не открываются.
@@ -167,15 +177,23 @@ await saveMode(env, 'send');
 r = await feed(ad(10101, 'iPhone 14 128GB', 900));
 check('невыгодное: страница не открывается', [r.sent, opened.length], [0, 0]);
 
-// Выгодное: страница → альбом из 5 фото без звука, затем сообщение с описанием, переводом и кнопками.
+// Выгодное: страница → одно сообщение: шапка, коллаж из 5 фото, остальное и цитаты, кнопки.
+pages = { 10102: response(200, adPage({ desc: 'Hallo,<br />alles top.' })) };
 r = await feed(ad(10102));
-const [message, album] = telegram;
-check('отправка: сообщение, затем альбом ответом на него', [r.sent, telegram.map((t) => t.method), album.reply_parameters], [1, ['sendMessage', 'sendMediaGroup'], { message_id: 1 }]);
-check('альбом: 5 фото JPG, подпись у первого, без звука', [album.media.length, album.media[0].media.endsWith('/p0?rule=$_59.JPG'), album.media[0].caption, album.media[1].caption, album.disable_notification],
-  [5, true, 'iPhone 14 · 128 GB · 350 €', undefined, true]);
-check('сообщение: продавец, DE и RU, кнопки', [message.text.includes('👤 продавец на Kleinanzeigen с'), message.text.includes('🇩🇪 Hallo,\nalles top.'), message.text.includes('🇷🇺 RU('), message.reply_markup.inline_keyboard[0][0].callback_data],
-  [true, true, true, 'lt:ka:10102']);
-check('сообщение: msg_id — у сообщения с кнопками', row2(10102).msg_id, 1);
+const [message] = telegram;
+check('отправка: одно сообщение sendRichMessage', [r.sent, tried], [1, ['sendRichMessage']]);
+check('вызов: chat_id, без parse_mode и link_preview_options, с таймаутом и звуком по времени',
+  [message.chat_id, 'parse_mode' in message, 'link_preview_options' in message, message.signal, typeof message.disable_notification], ['1', false, false, true, 'boolean']);
+check('коллаж: 5 фото JPG', [html(message).includes('<tg-collage>'), photosIn(message).length, photosIn(message)[0].endsWith('/p0?rule=$_59.JPG')], [true, 5, true]);
+const order = ['<tg-collage>', '<h3>iPhone 14 · 128 GB · 350 €</h3>', '<p><i>', '✅ <b>Уже выгодно', '📍', '💰', '👤 продавец на Kleinanzeigen с', '<blockquote expandable>🇩🇪 Hallo,<br>alles top.</blockquote>', '<blockquote expandable>🇷🇺 RU('].map((x) => html(message).indexOf(x));
+check('порядок: фото, модель и цена, заголовок объявления, маржа, цифры, продавец, DE, RU', [order.every((i) => i >= 0), order.every((i, k) => !k || i > order[k - 1])], [true, true]);
+check('без признаков обмана — без плашки 🚨', [html(message).startsWith('<tg-collage>'), html(message).includes('🚨')], [true, false]);
+check('переводов строк не осталось (в rich HTML они теряются), цитаты не внутри абзацев', [html(message).includes('\n'), /<p>(?:(?!<\/p>).)*<blockquote/.test(html(message))], [false, false]);
+check('кнопки под сообщением', message.reply_markup.inline_keyboard[0][0].callback_data, 'lt:ka:10102');
+check('сообщение: msg_id сохранён', row2(10102).msg_id, 1);
+check('rich HTML: адрес фото экранирован, без фото блока нет',
+  [richHtml({ alert: '🚨 a', title: 't', subtitle: 's', body: ['b'] }, ['https://x/y?a=1&b="2"']), richHtml({ alert: null, title: 't', subtitle: 's', body: ['b'] }, [])],
+  ['<blockquote>🚨 a</blockquote><img src="https://x/y?a=1&amp;b=&quot;2&quot;"/><h3>t</h3><p><i>s</i></p><p>b</p>', '<h3>t</h3><p><i>s</i></p><p>b</p>']);
 
 // Лимит страниц: из трёх выгодных за запуск — MAX_PAGES_PER_RUN, третье в следующий запуск; невыгодное не ждёт.
 r = await feed(ad(10110), ad(10111), ad(10112), ad(10113, 'iPhone 14 128GB', 900));
@@ -188,7 +206,7 @@ check('отложенное приходит в следующий запуск'
 // Полный текст страницы меняет оценку.
 pages = { 10120: response(200, adPage({ price: '350 €', desc: 'Festpreis.<br />Das Rückglas ist gesprungen, Akku 78%.' })) };
 await feed(ad(10120));
-check('дефект и аккумулятор — из полного описания', [telegram[0].text.includes('🔧 задняя крышка'), telegram[0].text.includes('🔋 Akku 78%'), row2(10120).battery], [true, true, 78]);
+check('дефект и аккумулятор — из полного описания', [html(telegram[0]).includes('🔧 задняя крышка'), html(telegram[0]).includes('🔋 Akku 78%'), row2(10120).battery], [true, true, 78]);
 check('дефектное — не в «давно висят», коды дефектов в кнопке', [row2(10120).next_at, telegram[0].reply_markup.inline_keyboard[0][0].callback_data], [null, 'lt:ka:10120|bah']);
 telegram = [];
 await handleUpdate(env, { callback_query: { id: 'q', data: 'lt:ka:10120|bah', message: { chat: { id: 1 } } } });
@@ -203,9 +221,14 @@ check('цена со страницы: не присылаем, записыва
 // Новый аккаунт: пометка и выход из очереди «давно висят».
 pages = { 10140: response(200, adPage({ since: deDate(5) })), 10141: response(200, adPage({ since: deDate(5), price: '250 €' })) };
 await feed(ad(10140), ad(10141, 'iPhone 14 128GB', 250));
-const texts = telegram.filter((t) => t.method === 'sendMessage').map((t) => t.text);
-check('новый аккаунт: 🚨, но присылаем', [texts.length, texts[0].includes('аккаунту продавца меньше месяца'), texts[0].includes('ВЕРОЯТНО ОБМАН'), row2(10140).next_at], [2, true, false, null]);
-check('новый аккаунт + < 50 % медианы: «вероятно обман»', texts[1].startsWith('🚨🚨🚨 <b>ВЕРОЯТНО ОБМАН'), true);
+const texts = telegram.map(html);
+const created = `создан ${deDate(5)}`;
+check('новый аккаунт: плашка над фото с причиной и датой создания, но присылаем',
+  [texts.length, texts[0].startsWith(`<blockquote>🚨 <b>ОСТОРОЖНО: новый аккаунт продавца — ${created}</b></blockquote><tg-collage>`), texts[0].includes('ВЕРОЯТНО ОБМАН'), row2(10140).next_at],
+  [2, true, false, null]);
+check('причина не повторяется ниже плашки', texts[0].split('новый аккаунт продавца').length, 2);
+check('новый аккаунт + < 50 % медианы: «вероятно обман» с обеими причинами, над фото',
+  [texts[1].startsWith('<blockquote>🚨🚨🚨 <b>ВЕРОЯТНО ОБМАН: цена в 2+ раза ниже обычной ('), texts[1].includes(`новый аккаунт продавца — ${created}</b></blockquote><tg-collage>`)], [true, true]);
 
 // Снято — молча; страница не открылась — прежняя карточка с пометкой.
 pages = { 10150: response(410), 10151: response(403) };
@@ -214,21 +237,62 @@ check('снятое не присылаем и запоминаем', [r.sent, r
 check('сбой страницы: одно фото из ленты и пометка', [telegram.map((t) => t.method), telegram[0].caption.includes('страница объявления не открылась'), telegram[0].photo], [['sendPhoto'], true, 'https://img/list.jpg']);
 check('после — новых нет', (await runFeed(env, F)).unseen, 0);
 
-// Фото не загрузились — сообщение всё равно уходит. Сообщение не ушло — повтор.
+// Telegram отказал (4xx) — карточка точно не ушла: прежние два сообщения.
 pages = {};
-failMethod = 'sendMediaGroup';
+fail = { sendRichMessage: 'refuse' };
 r = await quiet(() => feed(ad(10160)));
-check('сбой альбома: сообщение уходит', [r.sent, telegram.map((t) => t.method)], [1, ['sendMessage']]);
-failMethod = 'sendMessage';
+const [split, album] = telegram;
+check('отказ: сообщение, затем альбом ответом на него', [r.sent, tried, album.reply_parameters], [1, ['sendRichMessage', 'sendMessage', 'sendMediaGroup'], { message_id: 1 }]);
+check('запасной альбом: 5 фото, подпись у первого, без звука', [album.media.length, album.media[0].caption, album.media[1].caption, album.disable_notification],
+  [5, 'iPhone 14 · 128 GB · 350 €', undefined, true]);
+check('запасное сообщение: HTML, цитаты, кнопки, msg_id', [split.parse_mode, split.text.includes('🇩🇪 Hallo,\nalles top.'), split.reply_markup.inline_keyboard[0][0].callback_data, row2(10160).msg_id],
+  ['HTML', true, 'lt:ka:10160', 1]);
+fail = { sendRichMessage: 'refuse', sendMediaGroup: 'refuse' };
 r = await quiet(() => feed(ad(10161)));
-check('сбой сообщения: не запоминаем, альбом не дублируется', [r.sent, row2(10161), telegram.length], [0, undefined, 0]);
-failMethod = null;
+check('отказ и сбой альбома: сообщение уходит', [r.sent, telegram.map((t) => t.method)], [1, ['sendMessage']]);
+fail = { sendRichMessage: 'refuse', sendMessage: 'refuse' };
+r = await quiet(() => feed(ad(10162)));
+check('отказ и сбой сообщения: не запоминаем, альбома нет', [r.sent, row2(10162), tried], [0, undefined, ['sendRichMessage', 'sendMessage']]);
+fail = {};
 check('повтор доставляет', (await runFeed(env, F)).sent, 1);
 
-// Галерея не разобралась — фото из ленты.
+// 429 — не ушло; сейчас ничего не шлём, повтор в следующий запуск.
+fail = { sendRichMessage: 'flood' };
+r = await quiet(() => feed(ad(10163)));
+check('429: без запасного пути, не запоминаем', [r.sent, row2(10163), tried], [0, undefined, ['sendRichMessage']]);
+fail = {};
+telegram = [];
+check('429: повтор доставляет одной карточкой', [(await runFeed(env, F)).sent, telegram.map((t) => t.method)], [1, ['sendRichMessage']]);
+
+// Неясно, дошла ли карточка: не повторяем и не шлём альбом — только короткое сообщение с кнопками.
+for (const [num, how] of [[10170, 'timeout'], [10171, 'html'], [10172, 'server']]) {
+  fail = { sendRichMessage: how };
+  r = await quiet(() => feed(ad(num)));
+  const [notice] = telegram;
+  check(`неясный ответ (${how}): одно короткое сообщение, без повтора карточки и альбома`, [r.sent, tried, row2(num)?.msg_id], [1, ['sendRichMessage', 'sendMessage'], 1]);
+  check(`неясный ответ (${how}): шапка, пометка, кнопки, без описания`,
+    [notice.text.includes('iPhone 14 · 128 GB · 350 €'), notice.text.includes('не подтвердил карточку'), notice.text.includes('🇩🇪'), notice.reply_markup.inline_keyboard[0][0].callback_data],
+    [true, true, false, `lt:ka:${num}`]);
+  fail = {};
+  check(`неясный ответ (${how}): в следующий запуск не повторяется`, (await runFeed(env, F)).unseen, 0);
+}
+pages = { 10174: response(200, adPage({ title: 'Reserviert iPhone 14 128GB', desc: 'Das Rückglas ist gesprungen.', since: deDate(5) })) };
+fail = { sendRichMessage: 'timeout' };
+await quiet(() => feed(ad(10174)));
+check('неясный ответ: дефект, обман и «Reserviert» не теряются, цитат нет; у сообщения таймаут',
+  [['🔧 задняя крышка', '🚨 <b>ОСТОРОЖНО: новый аккаунт продавца — создан', '⏸', '👤'].every((x) => telegram[0].text.includes(x)), telegram[0].text.includes('<blockquote'), telegram[0].signal], [true, false, true]);
+pages = {};
+// Telegram недоступен совсем — не запоминаем.
+fail = { sendRichMessage: 'timeout', sendMessage: 'timeout' };
+r = await quiet(() => feed(ad(10173)));
+check('нет связи с Telegram: не запоминаем', [r.sent, row2(10173), tried], [0, undefined, ['sendRichMessage', 'sendMessage']]);
+fail = {};
+check('связь вернулась: доставляет', (await runFeed(env, F)).sent, 1);
+
+// Галерея не разобралась — фото из ленты, одно — без коллажа.
 pages = { 10165: response(200, adPage({ photos: 0 })) };
 await feed(ad(10165));
-check('без фото на странице — фото из ленты', [telegram.map((t) => t.method), telegram[1].photo], [['sendMessage', 'sendPhoto'], 'https://img/list.jpg']);
+check('без фото на странице — фото из ленты в том же сообщении', [tried, photosIn(telegram[0]), html(telegram[0]).includes('<tg-collage>')], [['sendRichMessage'], ['https://img/list.jpg'], false]);
 
 // Отложенный номер (вышел с задержкой, ниже остальных) не уходит под порог.
 const late = { floor: 0, recent: Array.from({ length: 40 }, (_, i) => 961 + i), page: 1, pending: 0 };
@@ -292,12 +356,17 @@ for (const [num, desc] of [[10300, 'Akku ist schwach. Akku 20% geladen'], [10301
   check(`«${desc}»: в письме нет процента ёмкости`, [text.includes('Akkukapazität'), text.includes('Akku ist schwach')], [false, true]);
 }
 
-// Самая длинная карточка укладывается в лимит Telegram, перевод без AI не ломает отправку.
+// Самая длинная карточка укладывается в лимиты Telegram (и rich, и запасного пути), без AI отправка не ломается.
 delete env.AI;
 pages = { 10400: response(200, adPage({ desc: 'Sehr langer Text <b>& "Zeichen" '.repeat(300), since: deDate(3), photos: 1, price: '200 €' })) };
-await feed(ad(10400, 'iPhone 14 128GB', 200));
+fail = { sendRichMessage: 'refuse' };
+await quiet(() => feed(ad(10400, 'iPhone 14 128GB', 200)));
 const visible = telegram[0].text.replace(/<[^>]+>/g, '').replace(/&(amp|lt|gt);/g, 'x');
-check('одно фото — sendPhoto; без AI — пометка; текст ≤ 4096', [telegram.map((t) => t.method), telegram[0].text.includes('перевод не получен'), visible.length <= 4096], [['sendMessage', 'sendPhoto'], true, true]);
+check('запасной путь: одно фото — sendPhoto; без AI — пометка; текст ≤ 4096', [telegram.map((t) => t.method), telegram[0].text.includes('перевод не получен'), visible.length <= 4096], [['sendMessage', 'sendPhoto'], true, true]);
+fail = {};
+pages = { 10402: pages[10400] };
+await feed(ad(10402, 'iPhone 14 128GB', 200));
+check('rich: одно фото без коллажа, чужие теги экранированы, ≤ 32768', [photosIn(telegram[0]).length, html(telegram[0]).includes('<tg-collage>'), html(telegram[0]).includes('Text &lt;b&gt;&amp;'), html(telegram[0]).length <= 32768], [1, false, true, true]);
 
 console.log(failed ? `\n${failed} FAILED` : '\nALL PASS');
 process.exit(failed ? 1 : 0);

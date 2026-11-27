@@ -7,6 +7,7 @@ import { parseSelectArg } from './select.js';
 import { sellerMessages, decodeDefects } from './messages.js';
 import { FEEDS, GROUPS, getFeedState, frequencyOf, berlinDay } from './feeds.js';
 import { call, sendText, escapeHtml } from './telegram.js';
+import { olxReport, olxText, olxHead } from './olx.js';
 import { parseFoundArgs, decodeFilter, showFound, DEFAULT_FILTER, encodeFilter } from './found.js';
 
 const HOUR = 3600 * 1000;
@@ -152,6 +153,23 @@ async function sendSellerMessage(env, arg) {
   parts.push(`<blockquote expandable>🇷🇺 Перевод:\n${escapeHtml(msg.ruOffer || msg.ru)}</blockquote>`);
   await sendText(env, parts.join('\n'), { reply_markup: { inline_keyboard: [[{ text: '🔗 Открыть объявление', url: item.url }]] } });
   if (item.status === 'new') await env.DB.prepare("UPDATE items SET status = 'opened' WHERE id = ?").bind(itemId).run();
+}
+
+/** Кнопка «🇺🇦 Цены OLX» — единственное место, откуда бот ходит на OLX. Отчёт — ответом на сообщение с кнопкой. */
+async function sendOlxReport(env, arg, message) {
+  const [itemId, codes] = arg.split('|');
+  const reply = message?.message_id ? { reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } } : {};
+  const item = await env.DB.prepare('SELECT * FROM items WHERE id = ?').bind(itemId).first();
+  if (!item) return sendText(env, 'Это объявление уже удалено из памяти бота (старше 30 дней).', reply);
+  const [rate, ua] = await Promise.all([eurRate(env), getUaSettings(env)]);
+  let data;
+  try {
+    data = await olxReport(env, item, rate);
+  } catch (e) {
+    console.error('olx failed', e);
+    return sendText(env, `${olxHead(item)}\n⚠️ OLX не ответил (${escapeHtml(e.message)}). Повторно не спрашиваю — нажмите кнопку позже.`, reply);
+  }
+  return sendText(env, olxText(item, data, { rate, ua, defects: decodeDefects(codes) }), reply);
 }
 
 async function commandPrice(env, text) {
@@ -333,7 +351,8 @@ async function commandHelp(env) {
       'Где задана цена /sell — считаю чистую маржу перепродажи на OLX (/defect, /fee), иначе — по медиане Kleinanzeigen.\n' +
       'Выгодные с дефектом или признаками обмана присылаю с пометкой 🔧 / 🚨. Аксессуары не присылаю. Днём со звуком, с 22:00 до 08:00 — без звука.\n\n' +
       '<b>В каждом объявлении</b>\n💰 сравнение с обычной ценой на Kleinanzeigen · 🇺🇦 расчёт по вашей цене продажи (/sell) · 🔧 дефект · 🔁 обмен\n' +
-      '✍️ Написать продавцу — готовое сообщение на немецком (два варианта: «ещё доступен?» и с ценой −10%)\n\n' +
+      '✍️ Написать продавцу — готовое сообщение на немецком (два варианта: «ещё доступен?» и с ценой −10%)\n' +
+      '🇺🇦 Цены OLX — по нажатию смотрю похожие б/у объявления частников на OLX.ua и считаю маржу (/sell не меняю)\n\n' +
       '<b>Команды</b>\n/found — давно висящие, 7+ и 14+ дней (<code>/found 14 be mac</code>)\n/feeds — ленты: последние объявления, выключить/включить\n/mode — наблюдение (только считать) или отправка\n' +
       '/target — цель маржи, %\n/haggle — максимальный запас торга, %\n/minprofit — минимальная маржа в €\n' +
       '/sell — ваши цены продажи в Украине (₴, можно списком)\n/defect — скидки за дефект (₴)\n/fee — комиссия OLX\n/price — фильтр цены (общий и по моделям)\n' +
@@ -359,6 +378,7 @@ export async function handleUpdate(env, update) {
     }
     if (kind === 'fd') return showFound(env, decodeFilter(arg), q.message);
     if (kind === 'lt') return sendSellerMessage(env, arg);
+    if (kind === 'olx') return sendOlxReport(env, arg, q.message);
     return;
   }
 

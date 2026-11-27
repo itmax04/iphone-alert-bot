@@ -112,6 +112,7 @@ export function renderFound(rows, f, now = Date.now()) {
   const keyboard = shown.map((i, k) => [
     { text: `✍️ ${f.page * PAGE_SIZE + k + 1}`, callback_data: `lt:${i.id}` },
     { text: `🔗 ${f.page * PAGE_SIZE + k + 1}`, url: i.url },
+    { text: `🇺🇦 ${f.page * PAGE_SIZE + k + 1}`, callback_data: `olx:${i.id}|` },
   ]);
   keyboard.push([
     ...Object.entries(AGES).map(([k, label]) => ({ text: mark(f.age === k, label), callback_data: encodeFilter({ ...f, age: k }, 0) })),

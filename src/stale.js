@@ -176,6 +176,7 @@ export function buildReport(rows, now = Date.now()) {
   const keyboard = top.map((r, i) => [
     { text: `✍️ ${i + 1}. Написать продавцу`, callback_data: `lt:${r.id}` },
     { text: `🔗 ${i + 1}`, url: r.url },
+    { text: `🇺🇦 ${i + 1}`, callback_data: `olx:${r.id}|` },
   ]);
   return { text: lines.join('\n'), keyboard, top };
 }

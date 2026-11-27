@@ -7,16 +7,20 @@ export function escapeHtml(text) {
     .replace(/>/g, '&gt;');
 }
 
-/** Вызов Bot API. chat_id и HTML-разметка подставляются, если метод их принимает. */
-export async function call(env, method, payload, { withChat = true } = {}) {
+/**
+ * Вызов Bot API. chat_id и HTML-разметка подставляются, если метод их принимает.
+ * errorCode в ошибке — из ответа Telegram; его нет, если ответа не было или он не разобрался (дошло ли — неизвестно).
+ */
+export async function call(env, method, payload, { withChat = true, timeoutMs = null } = {}) {
   const body = withChat ? { chat_id: env.TELEGRAM_CHAT_ID, parse_mode: 'HTML', ...payload } : payload;
   const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
   const data = await r.json().catch(() => ({ ok: false, description: `HTTP ${r.status}` }));
-  if (!data.ok) throw new Error(`Telegram ${method}: ${data.description}`);
+  if (!data.ok) throw Object.assign(new Error(`Telegram ${method}: ${data.description}`), { errorCode: data.error_code });
   return data;
 }
 

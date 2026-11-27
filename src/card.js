@@ -1,4 +1,4 @@
-// Карточка ✅/🤝 (этап 3): страница объявления, аккаунт продавца, перевод описания, альбом фото.
+// Карточка ✅/🤝: страница объявления, аккаунт продавца, перевод описания, сообщение с коллажем фото.
 // Страница открывается только для тех, кого собираемся прислать, и не больше MAX_PAGES_PER_RUN за запуск
 // (10 мс CPU и 50 подзапросов: на карточку — до 2 запросов страницы, MAX_CHUNKS переводов и 3 вызова Telegram).
 // Тест — scripts/test_card.js.
@@ -15,6 +15,7 @@ const TRANSLATION_LIMIT = 1300;
 const CHUNK = 350;
 const MAX_CHUNKS = 6;
 const AI_TIMEOUT_MS = 15000;
+const RICH_TIMEOUT_MS = 30000; // Telegram сам скачивает фото коллажа
 const MODEL = '@cf/meta/m2m100-1.2b';
 const DAY = 24 * 3600 * 1000;
 const BROWSER_UA =
@@ -79,7 +80,7 @@ export function sellerCheck(ad, price, market, now = Date.now()) {
   const fresh = now - Date.parse(`${since}T00:00:00Z`) < NEW_ACCOUNT_DAYS * DAY;
   return {
     line,
-    warning: fresh ? `аккаунту продавца меньше месяца (с ${deDate(since)})` : null,
+    warning: fresh ? `новый аккаунт продавца — создан ${deDate(since)}` : null,
     likelyScam: Boolean(fresh && market && price != null && price < market.median * 0.5),
   };
 }
@@ -154,19 +155,95 @@ export function descriptionBlocks({ de, ru }) {
 
 // --- Отправка ---
 
+/** Части карточки строками для обычного сообщения (parse_mode HTML): 🚨, модель и цена, заголовок объявления, остальное. */
+export function cardLines({ alert, icon, title, subtitle, body }) {
+  return [...(alert ? [alert] : []), `${icon} <b>${title}</b>`, subtitle, ...body];
+}
+
 /**
- * Сообщение с цифрами и кнопками, затем ответом на него альбом до 5 фото без звука (в альбоме кнопки невозможны).
- * Именно в этом порядке: не ушло сообщение — не ушло ничего (повтор без дублей); не загрузились фото — сообщение уже у владельца.
- * fallback — фото из ленты, если на странице галерея не разобралась. Возвращает ответ sendMessage.
+ * Rich HTML для sendRichMessage: плашка 🚨 с причинами, коллаж фото, заголовок «модель · память · цена»,
+ * заголовок объявления курсивом, затем body (маржа, цифры, продавец) и цитаты.
+ * Перевод строки в rich HTML — пробел, поэтому строки склеиваются <br> в абзацы; цитата — отдельный блок.
  */
-export async function sendCard(env, { text, photos, fallback = null, caption, markup, silent }) {
+export function richHtml({ alert, title, subtitle, body }, urls) {
+  const blocks = [];
+  if (alert) blocks.push(`<blockquote>${alert}</blockquote>`);
+  const add = (lines) => {
+    let run = [];
+    const flush = () => {
+      if (run.length) blocks.push(`<p>${run.join('<br>')}</p>`);
+      run = [];
+    };
+    for (const line of lines) {
+      const html = line.replace(/\n/g, '<br>');
+      if (html.startsWith('<blockquote')) {
+        flush();
+        blocks.push(html);
+      } else run.push(html);
+    }
+    flush();
+  };
+  const images = urls.map((url) => `<img src="${escapeHtml(url).replace(/"/g, '&quot;')}"/>`).join('');
+  if (images) blocks.push(urls.length > 1 ? `<tg-collage>${images}</tg-collage>` : images);
+  blocks.push(`<h3>${title}</h3>`);
+  if (subtitle) blocks.push(`<p><i>${subtitle}</i></p>`);
+  add(body);
+  return blocks.join('');
+}
+
+/**
+ * Одно сообщение sendRichMessage с коллажем до 5 фото и кнопками. fallback — фото из ленты, если галерея не разобралась.
+ * Возвращает ответ Telegram с message_id того сообщения, под которым кнопки; бросает — объявление повторится в следующий запуск.
+ * Чтобы не было дублей:
+ * — Telegram отказал (4xx) — карточка точно не ушла: прежние два сообщения (sendSplit);
+ * — 429 — не ушла, и повторять сейчас нельзя: бросаем;
+ * — таймаут, обрыв, 5xx, не-JSON — неизвестно, дошла ли: карточку не повторяем, шлём сообщение с кнопками без фото и описания.
+ *   Не ушло и оно — Telegram недоступен, бросаем.
+ */
+export async function sendCard(env, { parts, photos, fallback = null, caption, markup, silent }) {
+  const urls = photos.length ? photos.slice(0, MAX_PHOTOS).map((base) => photoUrl(base)) : [fallback].filter(Boolean);
+  const html = richHtml(parts, urls); // вне try: ошибка в коде — не «неясный ответ» Telegram
+  try {
+    return await call(
+      env,
+      'sendRichMessage',
+      { chat_id: env.TELEGRAM_CHAT_ID, rich_message: { html }, reply_markup: markup, disable_notification: Boolean(silent) },
+      { withChat: false, timeoutMs: RICH_TIMEOUT_MS }, // без parse_mode: у метода его нет
+    );
+  } catch (e) {
+    if (e.errorCode === 429) throw e;
+    if (e.errorCode >= 400 && e.errorCode < 500) {
+      console.error('rich card refused', e);
+      return sendSplit(env, { text: cardLines(parts).join('\n'), urls, caption, markup, silent });
+    }
+    console.error('rich card unconfirmed', e);
+    // Все цифры и предупреждения (дефекты, обман, пометки), без описания и перевода.
+    const facts = cardLines(parts).filter((line) => !line.startsWith('<blockquote'));
+    return call(
+      env,
+      'sendMessage',
+      {
+        text: [...facts, '⚠️ Telegram не подтвердил карточку с фото. Если выше её нет — откройте объявление кнопкой «🔗».'].join('\n'),
+        reply_markup: markup,
+        link_preview_options: { is_disabled: true },
+        disable_notification: Boolean(silent),
+      },
+      { timeoutMs: RICH_TIMEOUT_MS },
+    );
+  }
+}
+
+/**
+ * Запасной путь: сообщение с цифрами и кнопками, затем ответом на него альбом без звука (в альбоме кнопки невозможны).
+ * Именно в этом порядке: не ушло сообщение — не ушло ничего (повтор без дублей); не загрузились фото — сообщение уже у владельца.
+ */
+async function sendSplit(env, { text, urls, caption, markup, silent }) {
   const res = await call(env, 'sendMessage', {
     text,
     reply_markup: markup,
     link_preview_options: { is_disabled: true },
     disable_notification: Boolean(silent),
   });
-  const urls = photos.length ? photos.slice(0, MAX_PHOTOS).map((base) => photoUrl(base)) : [fallback].filter(Boolean);
   const id = res?.result?.message_id;
   const extra = { disable_notification: true, ...(id ? { reply_parameters: { message_id: id } } : {}) };
   try {

@@ -26,7 +26,10 @@ Cloudflare Worker (JS, ES-модули, без сборки) для закупк
 
 ## Правила владельца (не менять без явной просьбы)
 
-- **Не обходить защиту сайтов** (OLX 403, капчи, прокси, headless) — источник не подключаем.
+- **Не обходить защиту сайтов** (403, капчи, прокси, headless) — такой источник не подключаем.
+- **OLX — только по кнопке «🇺🇦 Цены OLX»** (решение владельца 27.11): никаких запросов из cron, автообновления цен и автозаполнения
+  `/sell`. `src/olx.js` импортирует только `src/commands.js` (проверяет `scripts/test_olx.js`). OLX ответил отказом — показываем код,
+  без повторов и обхода. С Mac владельца OLX отвечает 403: живую проверку делай только из Cloudflare (`wrangler dev --remote` или после deploy).
 - **Не писать продавцам автоматически** — только готовый текст (`src/messages.js`).
 - **Не коммитить секреты** (токен, `RUN_KEY`, `WEBHOOK_SECRET`, Chat Id) — только `npx wrangler secret put`.
 - Меняешь частоту, ленты или отбор — объясни владельцу, сколько сообщений будет в день (сейчас без отбора ~575).
@@ -47,7 +50,7 @@ Cloudflare Worker (JS, ES-модули, без сборки) для закупк
 
 ```bash
 for f in src/*.js scripts/*.js; do node --check "$f"; done
-node scripts/test_models.js && node scripts/test_market.js && node scripts/test_feeds.js && node scripts/test_select.js && node scripts/test_stale.js && node scripts/test_found.js && node scripts/test_price.js && node scripts/test_defects.js && node scripts/test_card.js && node scripts/test_adpage.js
+node scripts/test_models.js && node scripts/test_market.js && node scripts/test_feeds.js && node scripts/test_select.js && node scripts/test_stale.js && node scripts/test_found.js && node scripts/test_price.js && node scripts/test_defects.js && node scripts/test_card.js && node scripts/test_adpage.js && node scripts/test_olx.js
 npm run check                      # живые страницы всех 20 лент
 npm run deploy
 npm run tail                       # cron-запуски: outcome ok, без exceptions, cpuTime ≈ ≤ 10–15 мс
@@ -57,12 +60,22 @@ curl "https://iphone-alert-bot.<subdomain>.workers.dev/run?key=$(cat .run_key)&f
 ## Карточка (`src/card.js`, `src/adpage.js`)
 
 - Страницу объявления открывать **только для того, что присылается** (✅/🤝 в режиме `send`), не больше `MAX_PAGES_PER_RUN`
-  (2) за запуск: это CPU и подзапросы (на карточку до 2 страниц, 6 вызовов AI, 3 вызова Telegram). Лишнее не запоминается
+  (2) за запуск: это CPU и подзапросы (на карточку до 2 страниц, 6 вызовов AI, 3 вызова Telegram — в запасном пути). Лишнее не запоминается
   в `done`. Поднимаешь лимит — сначала замер `cpuTime`.
+- Карточка — одно сообщение `sendRichMessage` (rich HTML; перевод строки там теряется — только `<br>`/`<p>`, `parse_mode`
+  не слать). Запасные два сообщения — **только после отказа 4xx** (кроме 429). Таймаут, 5xx, не-JSON — дошла ли карточка,
+  неизвестно: её не повторять (таблица в README, «Карточка»).
 - Дефекты — только по немецкому тексту; переводу m2m100 не верить. Куски перевода не удлинять: ответ молча обрезается.
 - Фото брать только из галереи до `viewad-title`, «Aktiv seit» — только из блока `id="viewad-contact" `. Для Telegram — `.JPG`.
 - В письме продавцу — только факты, подтверждённые объявлением или настройками владельца.
 - Меняешь разбор страницы — добавь случай в `scripts/test_adpage.js`; поведение отправки — в `scripts/test_card.js`.
+
+## «🇺🇦 Цены OLX» (`src/olx.js`)
+
+- 2 страницы поиска на нажатие (3-я не укладывается в CPU), кэш 6 ч в `caches.default`, D1 не пишется. Неполный ответ не кэшируется.
+- Сравниваем только б/у частников с той же моделью и вариантом по `identify`; сомнение — объявление не берём. Память телефонов — из поля
+  `storage` OLX. Украинские/русские единицы и «13,6» приводит `normalizeTitle` (каталог и ключи ради OLX не меняй); новый случай —
+  реальный заголовок в `scripts/test_olx.js`.
 
 ## «Давно висят» (`src/stale.js`)
 

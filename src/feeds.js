@@ -14,7 +14,7 @@ import { eurRate, getSellTable, uaBasis, recordPrice, marketMedian, scamAndDeal 
 import { evaluate, SEND_CLASSES } from './select.js';
 import { staleCandidateAt } from './stale.js';
 import { sendText, sendItem, escapeHtml } from './telegram.js';
-import { MAX_PAGES_PER_RUN, fetchAdPage, withPage, sellerCheck, describeAd, descriptionBlocks, sendCard } from './card.js';
+import { MAX_PAGES_PER_RUN, fetchAdPage, withPage, sellerCheck, describeAd, descriptionBlocks, sendCard, cardLines } from './card.js';
 import { encodeDefects } from './messages.js';
 
 export const REGIONS = [
@@ -167,19 +167,33 @@ export function itemKeyboard(item, feed, defects = [], health = false) {
     inline_keyboard: [
       [{ text: '✍️ Написать продавцу', callback_data: `lt:${item.id}${facts ? `|${facts}` : ''}` }],
       [{ text: '🔗 Открыть', url: item.url }, { text: '🚆 Дорога', url: bahnUrl(placeOf(item, feed)) }],
+      [{ text: '🇺🇦 Цены OLX', callback_data: `olx:${item.id}|${encodeDefects(defects)}` }],
     ],
   };
 }
 
 export function formatItem(item, feed, rec, battery, insight) {
-  const head = [rec.model, rec.variant, item.price != null ? `${item.price} €${item.negotiable ? ' VB' : ''}` : 'цена не указана']
+  return cardLines(formatParts(item, feed, rec, battery, insight)).join('\n');
+}
+
+/**
+ * Части сообщения (HTML, уже экранированы): alert — 🚨 с причинами (в карточке — плашка над фото), title — модель и цена,
+ * subtitle — заголовок объявления, body — маржа, цифры, продавец, цитаты. Текстом их склеивает cardLines, карточкой — richHtml.
+ */
+export function formatParts(item, feed, rec, battery, insight) {
+  const title = [rec.model, rec.variant, item.price != null ? `${item.price} €${item.negotiable ? ' VB' : ''}` : 'цена не указана']
     .filter(Boolean)
     .join(' · ');
-  const lines = [];
   // page — данные страницы объявления (src/card.js); в наблюдении и при сбое загрузки их нет.
   const { page } = insight;
-  if (page?.likelyScam) lines.push('🚨🚨🚨 <b>ВЕРОЯТНО ОБМАН: новый аккаунт и цена в 2+ раза ниже обычной</b> 🚨🚨🚨');
-  else if (insight.warnings.length) lines.push('🚨 <b>ОСТОРОЖНО: возможен обман или блокировка</b>');
+  // Причины — прямо в предупреждении (новый аккаунт с датой, цена, iCloud…), ниже они не повторяются.
+  const reasons = insight.warnings.map(escapeHtml).join('; ');
+  const alert = page?.likelyScam
+    ? `🚨🚨🚨 <b>ВЕРОЯТНО ОБМАН: ${reasons}</b>`
+    : reasons
+      ? `🚨 <b>ОСТОРОЖНО: ${reasons}</b>`
+      : null;
+  const lines = [];
   const { ev, ua } = insight;
   const margin = ua ? 'чистая маржа' : 'маржа';
   if (ev.cls === 'deal') lines.push(`✅ <b>Уже выгодно: ${margin} +${ev.marginPct}% (+${ev.marginEur} €)</b>`);
@@ -191,7 +205,7 @@ export function formatItem(item, feed, rec, battery, insight) {
     );
     if (insight.cap != null && item.price > insight.cap) lines.push(`💶 В бюджет ${insight.cap} € — только после торга`);
   }
-  lines.push(`${feed.group.icon} <b>${escapeHtml(head)}</b>`, escapeHtml(item.title), `📍 ${escapeHtml(item.location || feed.region.name)} · ${escapeHtml(feed.name)}`);
+  lines.push(`📍 ${escapeHtml(item.location || feed.region.name)} · ${escapeHtml(feed.name)}`);
   if (battery) lines.push(`🔋 Akku ${battery}%`);
   if (ua) {
     const uah = (n) => `${n.toLocaleString('ru-RU')} ₴`;
@@ -212,11 +226,10 @@ export function formatItem(item, feed, rec, battery, insight) {
     const rel = d > 0 ? `на ${d}% дешевле` : d < 0 ? `на ${-d}% дороже` : 'как';
     lines.push(`💰 ${rel} обычной цены (медиана ${insight.market.median} € по ${insight.market.count} объявл.)`);
   }
-  for (const w of insight.warnings) lines.push(`🚨 ${escapeHtml(w)}`);
   for (const tag of insight.tags) lines.push(escapeHtml(tag));
   if (page) lines.push(escapeHtml(page.seller), ...(page.reserved ? ['⏸ в заголовке «Reserviert» — возможно, уже зарезервировано'] : []), ...descriptionBlocks(page));
   if (insight.pageNote) lines.push(escapeHtml(insight.pageNote));
-  return lines.join('\n');
+  return { alert, icon: feed.group.icon, title: escapeHtml(title), subtitle: escapeHtml(item.title), body: lines };
 }
 
 // --- Проверка ленты ---
@@ -351,13 +364,13 @@ export async function runFeed(env, feed) {
       if (send && wanted) {
         try {
           const page = ad && { seller: seller.line, likelyScam: seller.likelyScam, reserved: ad.reserved, ...(await describeAd(env, ad.description)) };
-          const text = formatItem(item, feed, rec, battery, { ...a, page, pageNote });
+          const insight = { ...a, page, pageNote };
           const markup = itemKeyboard(item, feed, a.defects, a.health);
           // Днём со звуком, ночью без. Без страницы — прежний вид: одно фото из ленты с подписью.
           const caption = [rec.model, rec.variant, item.price != null ? `${item.price} €` : null].filter(Boolean).join(' · ');
           const res = ad
-            ? await sendCard(env, { text, photos: ad.photos, fallback: item.image, caption, markup, silent })
-            : await sendItem(env, text, item.image, markup, silent);
+            ? await sendCard(env, { parts: formatParts(item, feed, rec, battery, insight), photos: ad.photos, fallback: item.image, caption, markup, silent })
+            : await sendItem(env, formatItem(item, feed, rec, battery, insight), item.image, markup, silent);
           msgId = res?.result?.message_id ?? null;
           sent += 1;
         } catch (e) {

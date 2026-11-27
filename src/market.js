@@ -224,8 +224,8 @@ export function scamAndDeal(item, market) {
   if (market && item.price != null) {
     dealPercent = Math.round((1 - item.price / market.median) * 100);
     const sealed = /(neu|ovp|versiegelt|verschweißt|verschweisst|sealed)/i.test(item.title);
-    if (item.price < market.median * 0.5) warnings.unshift(`цена в 2+ раза ниже обычной (${market.median} €) — частый признак обмана`);
-    else if (sealed && item.price < market.median * 0.7) warnings.unshift('«новый/в плёнке» и при этом намного дешевле рынка');
+    if (item.price < market.median * 0.5) warnings.unshift(`цена в 2+ раза ниже обычной (${market.median} €)`);
+    else if (sealed && item.price < market.median * 0.7) warnings.unshift('«новый/в плёнке», но намного дешевле рынка');
   }
   return { warnings, dealPercent };
 }
