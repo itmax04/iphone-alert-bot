@@ -14,6 +14,7 @@ import { handleUpdate, splitText, COMMANDS } from './commands.js';
 import { sendDailySummary } from './daystats.js';
 import { FEEDS, CRON_FAST, feedFor, runFeed } from './feeds.js';
 import { isRecheckSlot, recheckOne, staleReport, expireQueue } from './stale.js';
+import { isOlxSlot, sweepOne } from './olxsweep.js';
 import { sendText, call, escapeHtml } from './telegram.js';
 
 const KEEP_DAYS = 30;
@@ -38,7 +39,7 @@ function berlinParts(date = new Date()) {
 async function sellReminder(env) {
   const [table, rate] = await Promise.all([getSellTable(env), eurRate(env)]);
   const parts = splitText(
-    `🗓 <b>Понедельник: проверьте цены продажи на OLX</b>\nБот считает маржу по этой таблице, курс НБУ сегодня: ${rate?.uahPerEur ?? '?'} ₴ за €.\n\n` +
+    `🗓 <b>Понедельник: проверьте цены продажи на OLX</b>\nБот считает по этой таблице там, где нет свежих данных ночного обхода OLX. Курс НБУ сегодня: ${rate?.uahPerEur ?? '?'} ₴ за €.\n\n` +
       `${escapeHtml(describeSellTable(table, rate))}\n\nИзменить: <code>/sell 15 Pro 256 32000</code>`,
   );
   for (const part of parts) await sendText(env, part, { disable_notification: true });
@@ -47,8 +48,11 @@ async function sellReminder(env) {
 export default {
   async scheduled(event, env) {
     const date = new Date(event.scheduledTime);
-    // Ночью каждый второй запуск вместо ленты перепроверяет одно давно висящее объявление (src/stale.js).
-    if (isRecheckSlot(event.cron !== CRON_FAST, date)) await recheckOne(env).catch((e) => console.error('recheck failed', e));
+    // Ночью каждый второй запуск вместо ленты: 01:00–06:00 — перепроверка давно висящего объявления (src/stale.js),
+    // 00:00–01:00 и 06:00–07:00 — один ключ обхода OLX (src/olxsweep.js).
+    const slow = event.cron !== CRON_FAST;
+    if (isRecheckSlot(slow, date)) await recheckOne(env).catch((e) => console.error('recheck failed', e));
+    else if (isOlxSlot(slow, date)) await sweepOne(env).catch((e) => console.error('olx sweep failed', e));
     else await runFeed(env, feedFor(event.cron, date)).catch((e) => console.error('run failed', e));
     if (event.cron !== CRON_FAST) return; // отчёты и чистка — только в основном расписании
 
@@ -72,7 +76,7 @@ export default {
   },
 
   // /telegram — команды и кнопки (секрет в заголовке знает только Telegram).
-  // /setup?key=<RUN_KEY> — подключить webhook и меню. /run?key=<RUN_KEY>&feed=<id ленты>|report|stale|recheck|market — ручной запуск.
+  // /setup?key=<RUN_KEY> — подключить webhook и меню. /run?key=<RUN_KEY>&feed=<id ленты>|report|stale|recheck|market|olx — ручной запуск.
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/telegram' && request.method === 'POST') {
@@ -106,6 +110,7 @@ export default {
       }
       if (id === 'stale') return Response.json(await staleReport(env)); // отчёт «давно висят» сейчас
       if (id === 'recheck') return Response.json((await recheckOne(env)) ?? { queue: 'empty' }); // перепроверить одно объявление сейчас
+      if (id === 'olx') return Response.json((await sweepOne(env)) ?? { queue: 'empty' }); // один ключ обхода OLX сейчас
       if (id === 'market') return Response.json(await recomputeMarket(env).then(() => ({ market: 'recomputed' })));
       const feed = FEEDS.find((f) => f.id === id);
       if (!feed) return Response.json({ error: 'unknown feed', feeds: FEEDS.map((f) => f.id) }, { status: 400 });

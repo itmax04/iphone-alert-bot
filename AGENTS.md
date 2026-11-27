@@ -6,8 +6,8 @@
 
 Cloudflare Worker (JS, ES-модули, без сборки) для закупки техники на перепродажу: 20 лент Kleinanzeigen —
 5 регионов (Berlin, Hamburg, вся Mecklenburg-Vorpommern, Schleswig-Holstein, Brandenburg) × 4 группы (телефоны, планшеты, MacBook, Apple Watch),
-частные продавцы, от 150 €. Модель распознаёт каталог; цена сравнивается с медианой рынка и ценами продажи владельца
-в Украине. Данные — Cloudflare D1 (`DB`). По умолчанию режим наблюдения (`/mode`): бот считает, но не присылает.
+частные продавцы, от 150 €. Модель распознаёт каталог; маржа считается по трём сценариям продажи на OLX (без данных OLX —
+по ценам владельца или медиане рынка). Данные — Cloudflare D1 (`DB`). По умолчанию режим наблюдения (`/mode`): бот считает, но не присылает.
 Владелец общается по-русски; тексты бота — на русском, сообщения продавцам — на немецком.
 
 ## Жёсткие ограничения платформы
@@ -27,9 +27,11 @@ Cloudflare Worker (JS, ES-модули, без сборки) для закупк
 ## Правила владельца (не менять без явной просьбы)
 
 - **Не обходить защиту сайтов** (403, капчи, прокси, headless) — такой источник не подключаем.
-- **OLX — только по кнопке «🇺🇦 Цены OLX»** (решение владельца 27.11): никаких запросов из cron, автообновления цен и автозаполнения
-  `/sell`. `src/olx.js` импортирует только `src/commands.js` (проверяет `scripts/test_olx.js`). OLX ответил отказом — показываем код,
-  без повторов и обхода. С Mac владельца OLX отвечает 403: живую проверку делай только из Cloudflare (`wrangler dev --remote` или после deploy).
+- **OLX — только кнопка «🇺🇦 Цены OLX» и ночной обход** (решения владельца 27.11; обход отменяет прежнее «только по кнопке»): других
+  запросов нет, автозаполнения `/sell` нет. `src/olx.js` импортируют только `src/commands.js` и `src/olxsweep.js`, а обход —
+  только `src/index.js` (проверяет `scripts/test_olx.js`). OLX ответил отказом — без повторов и обхода; остановку после 3 отказов
+  не ослаблять и чаще/в другие часы не спрашивать без просьбы. С Mac владельца OLX отвечает 403: живую проверку делай только из
+  Cloudflare (`wrangler dev --remote` или после deploy).
 - **Не писать продавцам автоматически** — только готовый текст (`src/messages.js`).
 - **Не коммитить секреты** (токен, `RUN_KEY`, `WEBHOOK_SECRET`, Chat Id) — только `npx wrangler secret put`.
 - Меняешь частоту, ленты или отбор — объясни владельцу, сколько сообщений будет в день (сейчас без отбора ~575).
@@ -40,17 +42,17 @@ Cloudflare Worker (JS, ES-модули, без сборки) для закупк
 1. Регион или группа: запись в `REGIONS` / `GROUPS` в `src/feeds.js` (`slug` и `loc` — из URL поиска Kleinanzeigen;
    без поискового слова адрес кончается на `c<категория><место>`, со словом — `<слово>/k0c<категория><место>`).
    Формат проверь обычным запросом (`node scripts/check.js <id>`). Первый запуск новой ленты — молчаливый.
-2. Изменения схемы (последняя — `008_daystats.sql`): новый файл `db/migrations/00N_*.sql` **и** то же в `db/schema.sql`; применить
+2. Изменения схемы (последняя — `009_olx.sql`): новый файл `db/migrations/00N_*.sql` **и** то же в `db/schema.sql`; применить
    `npx wrangler d1 execute iphone-alert-bot --remote --file db/migrations/00N_*.sql` (с разрешения владельца).
 3. Команды Telegram: `COMMANDS` в `src/commands.js` → после публикации `GET /setup?key=…`.
-4. Настройки владельца (`/mode`, `/price`, `/sell`, `/defect`, `/fee`, `/target`, `/haggle`, `/minprofit`) живут в `settings` (D1) — не зашивай их в код.
+4. Настройки владельца (`/mode`, `/price`, `/sell`, `/defect`, `/target`, `/haggle`, `/minprofit`) живут в `settings` (D1) — не зашивай их в код.
    Потолок `/price` не переноси в адрес ленты (`preis:150:N`): `prices` и медиана должны видеть весь рынок.
 
 ## Проверка (обязательно перед тем, как сказать «готово»)
 
 ```bash
 for f in src/*.js scripts/*.js; do node --check "$f"; done
-node scripts/test_models.js && node scripts/test_market.js && node scripts/test_feeds.js && node scripts/test_select.js && node scripts/test_stale.js && node scripts/test_found.js && node scripts/test_price.js && node scripts/test_defects.js && node scripts/test_card.js && node scripts/test_adpage.js && node scripts/test_olx.js && node scripts/test_daystats.js
+node scripts/test_models.js && node scripts/test_market.js && node scripts/test_feeds.js && node scripts/test_select.js && node scripts/test_stale.js && node scripts/test_found.js && node scripts/test_price.js && node scripts/test_defects.js && node scripts/test_card.js && node scripts/test_adpage.js && node scripts/test_olx.js && node scripts/test_daystats.js && node scripts/test_scenarios.js && node scripts/test_olxsweep.js
 npm run check                      # живые страницы всех 20 лент
 npm run deploy
 npm run tail                       # cron-запуски: outcome ok, без exceptions, cpuTime ≈ ≤ 10–15 мс
@@ -76,6 +78,17 @@ curl "https://iphone-alert-bot.<subdomain>.workers.dev/run?key=$(cat .run_key)&f
 - Сравниваем только б/у частников с той же моделью и вариантом по `identify`; сомнение — объявление не берём. Память телефонов — из поля
   `storage` OLX. Украинские/русские единицы и «13,6» приводит `normalizeTitle` (каталог и ключи ради OLX не меняй); новый случай —
   реальный заголовок в `scripts/test_olx.js`.
+
+## Сценарии и ночной обход OLX (`src/scenarios.js`, `src/olxsweep.js`)
+
+- Выручку считает только `saleBasis` (отбор, «давно висят», кнопка OLX, сумма ремонта в письме). Расходы — `FIXED_COSTS_EUR = 18`
+  (8 перевозка + 10 комиссия; в сообщениях не расписывать). ✅/🤝 — по реалистичному сценарию.
+- Медиана и строка `olx` читаются **одним** запросом (`priceData`): отдельное чтение — 59 запросов D1 из 50. Бюджет проверяет
+  `scripts/test_olxsweep.js` (≤ 47 в наблюдении, при `market._meta`).
+- Обход: один ключ за запуск, очередь по `tried_at` (не по `updated_at`: ключ с вечной ошибкой остался бы первым; пока нет чистого ответа за сегодня, ключи с `fails ≥ 3` — в конце), попытка пишется
+  до запроса, ключи с `fails ≥ 3` не идут в счёт остановки только после чистого ответа OLX за сегодня; 403/429 на любой странице — отказ. Меняешь это — случай в `scripts/test_olxsweep.js`.
+- Порядок выкладки: миграция 009 → deploy (иначе `runFeed` падает: нет таблицы `olx`). Отбор меняется сразу при deploy; в режиме
+  `send` — и то, что присылается: скажи владельцу до выкладки.
 
 ## Статистика по дням (`src/daystats.js`)
 

@@ -19,6 +19,8 @@ const stmt = (sql, args = []) => ({
 });
 const env = { DB: { prepare: (sql) => stmt(sql), batch: async (list) => list.forEach(run) }, TELEGRAM_TOKEN: 't', TELEGRAM_CHAT_ID: '1' };
 const one = (sql, ...a) => sqlite.prepare(sql).get(...a);
+// Курс в кэше: без него runFeed пошёл бы за ним в сеть.
+sqlite.prepare("INSERT INTO settings (key, value) VALUES ('rate', ?)").run(JSON.stringify({ uahPerEur: 50, fetchedAt: Date.now() }));
 
 let failed = 0;
 const check = (name, got, want) => {
@@ -45,7 +47,7 @@ for (let m = 0; m < 210; m++) {
 check('расписание: телефоны Берлин/Гамбург по 60', ['ph-be', 'ph-hh'].map((id) => counts[id]), [60, 60]);
 check('расписание: телефоны SH/BB/MV по 30', ['ph-sh', 'ph-bb', 'ph-mv'].map((id) => counts[id]), [30, 30, 30]);
 check('расписание: остальные 15 лент по 7', FEEDS.filter((f) => f.group.key !== 'ph').map((f) => counts[f.id]), Array(15).fill(7));
-check('частота: подписи', [frequencyOf(feed('ph-be')), frequencyOf(feed('ph-sh')), frequencyOf(feed('mac-bb'))], ['раз в ~3,5 мин', 'раз в 7 мин', 'раз в 30 мин']);
+check('частота: подписи', [frequencyOf(feed('ph-be')), frequencyOf(feed('ph-sh')), frequencyOf(feed('mac-bb'))], ['раз в ~3,5 мин', 'раз в 7 мин', 'раз в 30 мин'].map((t) => `${t} (с 00:00 до 07:00 вдвое реже)`));
 
 // --- Какие номера новые ---
 const page = (from, n) => Array.from({ length: n }, (_, i) => from - i * 10); // по убыванию, шаг 10
@@ -140,7 +142,7 @@ telegramFails = false;
 telegram = [];
 r = await runFeed(env, F);
 check('повтор: отправлено 1, звук — по времени суток', [r.sent, telegram.length, Boolean(telegram[0].disable_notification)], [1, 1, isNight()]);
-check('сообщение: ✅ и маржа в % и €', /✅ <b>Уже выгодно: маржа \+28\.6% \(\+200 €\)<\/b>/.test(telegram[0].caption || telegram[0].text), true);
+check('сообщение: ✅ и маржа в % и €', /✅ <b>Уже выгодно: маржа по медиане \+26% \(\+182 €\)<\/b>/.test(telegram[0].caption || telegram[0].text), true);
 check('items: msg_id сохранён', one("SELECT msg_id, class FROM items WHERE id = 'ka:30010'"), { msg_id: 77, class: 'deal' });
 check('после отправки — новых нет', (await runFeed(env, F)).unseen, 0);
 
@@ -149,7 +151,7 @@ pages = { 1: ad(30020, 'iPhone 16 256GB', 880) + ad(30030, 'iPhone 16 256GB', 80
 telegram = [];
 r = await runFeed(env, F);
 check('отбор: 2 новых, прислано 1', [r.unseen, r.matched, r.sent, telegram.length], [2, 1, 1, 1]);
-check('сообщение: 🤝 и цена для торга', /🤝 <b>Выгодно после торга: предложите 720 €<\/b>\nпри 720 € маржа \+25% \(\+180 €\) · запас торга ~10% \(VB\)/.test(telegram[0].caption || telegram[0].text), true);
+check('сообщение: 🤝 и цена для торга', /🤝 <b>Выгодно после торга: предложите 720 €<\/b>\nпри 720 € маржа по медиане \+22\.5% \(\+162 €\) · запас торга ~10% \(VB\)/.test(telegram[0].caption || telegram[0].text), true);
 check('items: невыгодное записано без msg_id', one("SELECT msg_id, class FROM items WHERE id = 'ka:30020'"), { msg_id: null, class: 'low' });
 check('items: класс haggle', one("SELECT msg_id, class FROM items WHERE id = 'ka:30030'"), { msg_id: 77, class: 'haggle' });
 check('невыгодное запомнено — новых нет', (await runFeed(env, F)).unseen, 0);

@@ -1,4 +1,5 @@
-// Рынок и маржа: медиана цен на Kleinanzeigen, ваши цены продажи в Украине, курс НБУ, признаки мошенничества.
+// Рынок: медиана цен на Kleinanzeigen (вместе с рынком OLX), ваши цены продажи в Украине, курс НБУ, признаки мошенничества.
+// Расчёт выручки по этим данным — src/scenarios.js.
 
 const MARKET_DAYS = 30;
 const MIN_SAMPLES = 5; // меньше — медиана ненадёжна, не показываем
@@ -47,41 +48,6 @@ export function saveMarginThreshold(env, min) {
   return env.DB.prepare("INSERT INTO settings (key, value) VALUES ('margin', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .bind(JSON.stringify({ min }))
     .run();
-}
-
-/** Цена продажи в гривнах: сначала точная модель+память, потом модель с любой памятью. */
-export function sellPriceUah(table, model, storage) {
-  if (!model) return null;
-  return table[`${model}|${storage || '*'}`] ?? table[`${model}|*`] ?? null;
-}
-
-/** Комиссия OLX с цены продажи, ₴: percent % + fixed, не больше max. */
-export function olxFee(priceUah, fee) {
-  if (priceUah <= 0) return 0;
-  return Math.min(Math.round((priceUah * fee.percent) / 100 + fee.fixed), fee.max);
-}
-
-/**
- * Выручка от перепродажи в Украине: цена /sell − скидки за дефекты − комиссия OLX, по курсу НБУ.
- * Доставку и растаможку не вычитаем. null — нет цены /sell или курса (тогда отбор по медиане).
- * @param defects ключи типов из src/defects.js; ua — { fee, defect } (getUaSettings).
- * @returns {{ revenueEur, sellUah, dedUah, feeUah, defectEur, unpriced: string[] }|null}
- *   unpriced — найденные дефекты без скидки /defect (маржа их не учитывает).
- */
-export function uaBasis(model, storage, defects, table, rate, ua) {
-  const sellUah = sellPriceUah(table, model, storage);
-  if (sellUah == null || !rate?.uahPerEur) return null;
-  const dedUah = defects.reduce((sum, d) => sum + (ua.defect[d] ?? 0), 0);
-  const netUah = Math.max(0, sellUah - dedUah);
-  const feeUah = olxFee(netUah, ua.fee);
-  return {
-    revenueEur: (netUah - feeUah) / rate.uahPerEur,
-    sellUah,
-    dedUah,
-    feeUah,
-    defectEur: Math.round(dedUah / rate.uahPerEur),
-    unpriced: defects.filter((d) => ua.defect[d] == null),
-  };
 }
 
 // --- Медиана рынка (все увиденные объявления той же модели и памяти за 30 дней) ---
@@ -138,41 +104,60 @@ let marketReady = false; // true — ночной пересчёт уже был
 const marketCache = new Map(); // на время жизни запуска
 const CACHE_TTL = 10 * 60 * 1000;
 
-/** Старый способ (до первого пересчёта): 400 самых дешёвых цен — медиана занижена; только пока market пуста. */
-async function legacyMedian(env, model, storage) {
-  const since = Date.now() - MARKET_DAYS * 24 * 3600 * 1000;
-  const sql = storage
-    ? 'SELECT price FROM prices WHERE model = ? AND storage = ? AND seen_at > ? ORDER BY price LIMIT 400'
-    : 'SELECT price FROM prices WHERE model = ? AND seen_at > ? ORDER BY price LIMIT 400';
-  const args = storage ? [model, storage, since] : [model, since];
-  const prices = (await env.DB.prepare(sql).bind(...args).all()).results.map((r) => r.price);
+// Строка olx — третьей/второй частью того же запроса: отдельное чтение вывело бы runFeed за 50 запросов D1.
+const OLX_PART = "SELECT 'olx' AS src, NULL AS price, median, p25, n, updated_at FROM olx WHERE model = ?1 AND storage = ?2";
+const MARKET_SQL = `SELECT 'market' AS src, NULL AS price, median, p25, count AS n, NULL AS updated_at FROM market WHERE model = ?1 AND storage = ?2
+  UNION ALL ${OLX_PART}`;
+// Старый способ (до первого пересчёта): 400 самых дешёвых цен — медиана занижена; только пока market пуста.
+const legacySql = (storage) => `SELECT 'price' AS src, price, NULL AS median, NULL AS p25, NULL AS n, NULL AS updated_at FROM
+  (SELECT price FROM prices WHERE model = ?1 ${storage ? 'AND storage = ?2' : ''} AND seen_at > ?3 ORDER BY price LIMIT 400)
+  UNION ALL ${OLX_PART}`;
+
+function legacyMedian(rows) {
+  const prices = rows.filter((r) => r.src === 'price').map((r) => r.price).sort((a, b) => a - b);
   if (prices.length < MIN_SAMPLES) return null;
   const mid = Math.floor(prices.length / 2);
   const median = prices.length % 2 ? prices[mid] : (prices[mid - 1] + prices[mid]) / 2;
   return { median: Math.round(median), count: prices.length };
 }
 
-/** @returns {{ median: number, p25: number|null, count: number }|null} */
-export async function marketMedian(env, model, storage) {
-  if (!model) return null;
-  const key = `${model}|${storage || '*'}`;
+const olxRow = (rows) => {
+  const row = rows.find((r) => r.src === 'olx');
+  return row ? { n: row.n, p25: row.p25, median: row.median, updated_at: row.updated_at } : null;
+};
+
+/**
+ * Всё о ценах пары модель+вариант одним запросом D1: медиана Kleinanzeigen и строка ночного обхода OLX
+ * (свежесть и число объявлений проверяет saleBasis).
+ * @returns {{ market: { median: number, p25: number|null, count: number }|null, olx: object|null }}
+ */
+export async function priceData(env, model, storage) {
+  if (!model) return { market: null, olx: null };
+  const variant = storage || '*';
+  const key = `${model}|${variant}`;
   const hit = marketCache.get(key);
   if (hit && Date.now() - hit.at < CACHE_TTL) return hit.value;
-  let value;
   if (!marketReady) {
     marketReady = Boolean(await env.DB.prepare("SELECT 1 AS ok FROM market WHERE model = '_meta'").first());
   }
-  if (marketReady) {
-    const row = await env.DB.prepare('SELECT median, p25, count FROM market WHERE model = ? AND storage = ?')
-      .bind(model, storage || '*')
-      .first();
-    value = row ? { median: Math.round(row.median), p25: Math.round(row.p25), count: row.count } : null;
-  } else {
-    value = await legacyMedian(env, model, storage); // до первого ночного пересчёта не кэшируем надолго
-    return value;
+  if (!marketReady) {
+    const since = Date.now() - MARKET_DAYS * 24 * 3600 * 1000;
+    const { results } = await env.DB.prepare(legacySql(storage)).bind(model, variant, since).all();
+    return { market: legacyMedian(results), olx: olxRow(results) }; // до первого ночного пересчёта не кэшируем надолго
   }
+  const { results } = await env.DB.prepare(MARKET_SQL).bind(model, variant).all();
+  const row = results.find((r) => r.src === 'market');
+  const value = {
+    market: row ? { median: Math.round(row.median), p25: Math.round(row.p25), count: row.n } : null,
+    olx: olxRow(results),
+  };
   marketCache.set(key, { at: Date.now(), value });
   return value;
+}
+
+/** @returns {{ median: number, p25: number|null, count: number }|null} */
+export async function marketMedian(env, model, storage) {
+  return (await priceData(env, model, storage)).market;
 }
 
 // --- Признаки мошенничества ---

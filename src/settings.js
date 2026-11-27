@@ -136,15 +136,13 @@ export function applyPriceCommand(text, current) {
   return { error: 'Не понял. Примеры: /price 600 · /price 100-600 · /price 15 Pro 550 · /price off' };
 }
 
-// --- Чистая маржа UA: комиссия OLX и скидки за дефект (settings, key = 'ua') ---
+// --- Скидки за дефект (settings, key = 'ua') ---
 
-// help.olx.ua: частный продавец, OLX Доставка — 2 % + 20 ₴, не больше 499 ₴.
-export const DEFAULT_FEE = { percent: 2, fixed: 20, max: 499 };
-
+// В записи 'ua' может лежать fee от прежней команды /fee: он больше не используется, но и не стирается.
 export async function getUaSettings(env) {
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'ua'").first();
   const v = row ? JSON.parse(row.value) : {};
-  return { fee: v.fee ?? DEFAULT_FEE, defect: v.defect ?? {} };
+  return { ...v, defect: v.defect ?? {} };
 }
 
 export function saveUaSettings(env, ua) {
@@ -191,22 +189,6 @@ export function applyDefectCommand(text, current) {
   if (!done.length) return { error: `Не понял «${errors[0]}». Пример: /defect back 2500 · типы: back, display, battery, face` };
   return { defect, message: done.join('\n'), errors };
 }
-
-/** /fee · /fee 2 20 499 (процент, фиксированная часть ₴, максимум ₴) · /fee off · /fee default. */
-export function applyFeeCommand(text, current) {
-  const args = text.replace(/^\/fee(@\w+)?/i, '').trim().toLowerCase();
-  if (!args) return { fee: current, message: null };
-  if (/^(off|выкл|0)$/.test(args)) return { fee: { percent: 0, fixed: 0, max: 0 }, message: 'Комиссия не вычитается.' };
-  if (/^(default|reset|сброс)$/.test(args)) return { fee: { ...DEFAULT_FEE }, message: 'Комиссия по умолчанию.' };
-  const m = args.match(/^(\d{1,2}(?:[.,]\d{1,2})?)\s*%?\s+(\d{1,4})\s+(\d{1,5})$/);
-  const fee = m && { percent: parseFloat(m[1].replace(',', '.')), fixed: parseInt(m[2], 10), max: parseInt(m[3], 10) };
-  if (!fee || fee.percent > 50 || fee.max < fee.fixed) {
-    return { error: 'Не понял. Пример: /fee 2 20 499 (процент, фиксированная часть ₴, максимум ₴) · /fee off · /fee default' };
-  }
-  return { fee, message: 'Комиссия сохранена.' };
-}
-
-export const describeFee = (fee) => (fee.max > 0 ? `${String(fee.percent).replace('.', ',')}% + ${fee.fixed} ₴, не больше ${fee.max} ₴` : 'не вычитается');
 
 export function describeDefects(defect) {
   return Object.entries(DEFECT_TYPES)

@@ -35,7 +35,9 @@ check('торг: «kein Festpreis» — не запрет', haggleOf(it({ negoti
 
 // --- Классы ---
 const m = { median: 600, count: 9 };
-const ev = (o, market = m, tags = [], sel = DEFAULT_SELECT, ua = null) => evaluate(it(o), market, tags, sel, NOW, ua);
+// Без ua — выручка равна медиане (расходы и скидки считает saleBasis: scripts/test_scenarios.js).
+const basis = (realistic, defectEur = 0) => ({ scenarios: { realistic }, defectEur });
+const ev = (o, market = m, tags = [], sel = DEFAULT_SELECT, ua = null) => evaluate(it(o), ua ?? (market && basis(market.median)), tags, sel, NOW);
 check('deal: маржа ровно 20 %', ev({ price: 500 }), { cls: 'deal', marginEur: 100, marginPct: 20 });
 check('low: 19,8 % без торга', ev({ price: 501 }).cls, 'low');
 check('haggle: 550 € VB → 495 €, маржа 21,2 %', ev({ price: 550, negotiable: true }), { cls: 'haggle', offer: 495, percent: 10, defectEur: 0, reasons: ['VB'], marginEur: 105, marginPct: 21.2 });
@@ -49,8 +51,9 @@ check('дефект класс не меняет — присылается', ev
 check('flag: аксессуар', ev({ price: 300 }, m, ['🧩 возможно аксессуар']).cls, 'flag');
 check('обмен — не отсеивается', ev({ price: 500 }, m, ['🔁 обмен']).cls, 'deal');
 
-// --- Чистая маржа UA: выручка ua.revenueEur вместо медианы ---
-const ua = (revenueEur, defectEur = 0) => ({ revenueEur, defectEur });
+// --- Выручка из расчёта продажи вместо медианы и скидка за дефект ---
+const ua = basis;
+check('nomed: расчёт есть, а сравнить не с чем', evaluate(it({ price: 500 }), basis(null, 40), [], DEFAULT_SELECT, NOW).cls, 'nomed');
 check('UA: deal по выручке, медиана не нужна', ev({ price: 500 }, null, [], DEFAULT_SELECT, ua(600)), { cls: 'deal', marginEur: 100, marginPct: 20 });
 check('UA важнее медианы: медиана 600, выручка 550 — low', ev({ price: 500 }, m, [], DEFAULT_SELECT, ua(550)).cls, 'low');
 check('UA: high выше выручки', ev({ price: 700 }, m, [], DEFAULT_SELECT, ua(650)).cls, 'high');
@@ -97,8 +100,7 @@ check('день: 21:59', isNight(Date.UTC(2026, 10, 15, 20, 59)), false);
 
 // --- Текст продавцу: та же цена, что в карточке; без вопроса про iCloud ---
 {
-  const median = { median: 400 };
-  const ev = evaluate(it({ price: 400, negotiable: true, description: 'muss weg', oldPrice: 450 }), median, [], { target: 20, haggle: 20, minprofit: null }, NOW);
+  const ev = evaluate(it({ price: 400, negotiable: true, description: 'muss weg', oldPrice: 450 }), basis(400), [], { target: 20, haggle: 20, minprofit: null }, NOW);
   check('карточка: 400 € VB + срочность + снижение → 🤝 320 €', [ev.cls, ev.offer], ['haggle', 320]);
   const row = { model: 'iPhone 16 Pro', storage: '256 GB', price: 400, cur_price: null, s_offer: ev.offer, battery: null };
   const m = sellerMessages(row, 'Völschow');

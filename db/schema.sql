@@ -88,3 +88,17 @@ CREATE INDEX IF NOT EXISTS items_sent_at ON items(sent_at);
 CREATE INDEX IF NOT EXISTS items_next ON items(next_at) WHERE next_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS items_checked ON items(checked_at) WHERE checked_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS items_good ON items(sent_at) WHERE class IN ('deal','haggle');
+
+-- Рынок OLX по ночному обходу (src/olxsweep.js).
+CREATE TABLE IF NOT EXISTS olx (
+  model TEXT NOT NULL,
+  storage TEXT NOT NULL,        -- как в market; '*' — только модели без вариантов (Apple Watch Ultra)
+  n INTEGER NOT NULL,           -- похожих объявлений в последнем успешном ответе
+  p25 INTEGER,
+  median INTEGER,
+  updated_at INTEGER,           -- последний успешный ответ
+  tried_at INTEGER NOT NULL,    -- последняя попытка (успех или отказ), по ней идёт очередь
+  error TEXT,                   -- NULL | 'partial' (одна страница из двух) | причина отказа
+  fails INTEGER NOT NULL DEFAULT 0, -- неудач подряд
+  PRIMARY KEY (model, storage)
+);

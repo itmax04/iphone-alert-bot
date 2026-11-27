@@ -1,9 +1,10 @@
 // Отбор объявлений: маржа к цене покупки и запас торга. Чистые функции, тест — scripts/test_select.js.
-//   Есть цена /sell для модели → маржа чистая UA: продажа − скидки за дефект − комиссия OLX (ua.revenueEur, market.js) − цена.
-//   Нет → маржа = медиана рынка Kleinanzeigen − цена. Доставку, растаможку и дорогу не вычитаем нигде.
+//   «За сколько продадим» даёт src/scenarios.js (saleBasis): реалистичный сценарий — нижняя четверть OLX, без данных
+//   OLX — цена /sell, без неё — медиана Kleinanzeigen; из всех вычтены 18 € расходов и скидки /defect.
+//   Маржа = эта выручка − цена покупки. Растаможку и дорогу не вычитаем нигде.
 //   deal  — уже выгодно: маржа ≥ target % при цене объявления;
-//   haggle — выгодно после торга: offer = цена × (1 − запас торга) − скидка за дефект в € (только при /sell);
-//   low / high — цена не выше / выше выручки (медианы), но цели нет; nomed — нет цены или не с чем сравнить;
+//   haggle — выгодно после торга: offer = цена × (1 − запас торга) − скидка за дефект в €;
+//   low / high — цена не выше / выше выручки, но цели нет; nomed — нет цены или не с чем сравнить;
 //   flag — аксессуар. Дефекты и признаки обмана класс не меняют: такие объявления присылаются с пометкой.
 // Присылаются только deal и haggle. Настройки — settings (D1, ключ 'select'), команды /target /haggle /minprofit.
 
@@ -54,19 +55,19 @@ export const round5 = (n) => Math.round(n / 5) * 5;
 const gain = (value, buy) => ({ marginEur: Math.round(value - buy), marginPct: Math.round(((value - buy) / buy) * 1000) / 10 });
 
 /**
- * Класс и расчёт для объявления. ua — расчёт по /sell (uaBasis) или null.
+ * Класс и расчёт для объявления. basis — расчёт saleBasis (или null): выручка basis.scenarios.realistic и defectEur.
  * Возвращает { cls, marginEur?, marginPct?, offer?, percent?, defectEur?, reasons? }; для haggle маржа — при цене offer.
  */
-export function evaluate(item, market, tags, sel = DEFAULT_SELECT, now = Date.now(), ua = null) {
+export function evaluate(item, basis, tags, sel = DEFAULT_SELECT, now = Date.now()) {
   if (tags.some((t) => t.startsWith('🧩'))) return { cls: 'flag' };
-  if ((!ua && !market) || item.price == null || item.price <= 0) return { cls: 'nomed' };
+  const value = basis?.scenarios.realistic ?? null; // за сколько продадим
+  if (value == null || item.price == null || item.price <= 0) return { cls: 'nomed' };
   const price = item.price;
-  const value = ua ? ua.revenueEur : market.median; // за сколько продадим
   const ok = (buy) => ((value - buy) / buy) * 100 >= sel.target && (sel.minprofit == null || value - buy >= sel.minprofit);
   if (ok(price)) return { cls: 'deal', ...gain(value, price) };
   const { percent, reasons } = haggleOf(item, now);
   const cap = Math.min(percent, sel.haggle);
-  const defectEur = ua?.defectEur ?? 0;
+  const defectEur = basis.defectEur;
   // Festpreis и /haggle 0 выключают торг целиком, включая скидку за дефект.
   if (sel.haggle > 0 && reasons[0] !== 'Festpreis' && (cap > 0 || defectEur > 0)) {
     const offer = round5(price * (1 - cap / 100) - defectEur);

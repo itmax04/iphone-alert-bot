@@ -163,11 +163,11 @@ const counted = () => sqlite.prepare("SELECT sent, deals, haggles, suspicious, s
 const want = { sent: 3, deals: 2, haggles: 1, suspicious: 2, suspicious_good: 1, defective: 1, assessed: 5, checks: 2 };
 check('runFeed: счётчики дня', [r.matched, counted()], [3, want]);
 check('items: маржа выгодных, у невыгодных NULL', sqlite.prepare('SELECT id, class, m_pct, m_eur FROM items ORDER BY id').all().map((i) => Object.values(i)), [
-  ['ka:10010', 'deal', 30, 150], ['ka:10020', 'haggle', 25, 180], ['ka:10030', 'deal', 200, 600], ['ka:10040', 'high', null, null], ['ka:10050', 'high', null, null],
+  ['ka:10010', 'deal', 26.4, 132], ['ka:10020', 'haggle', 22.5, 162], ['ka:10030', 'deal', 194, 582], ['ka:10040', 'high', null, null], ['ka:10050', 'high', null, null],
 ]);
 // +0 запросов D1: по 1 чтению медианы на модель (кэш) и по 2 записи на оценённое; настройки, состояние и stats — как раньше.
 check('runFeed: запросов к stats один', queries.filter((q) => /\bstats\b/.test(q)).length, 1);
-check('runFeed: запросов не больше прежнего (состояние 1 + настройки 5 + медианы ≤ 4 + записи 10 + 2)', withCounters <= 22, true);
+check('runFeed: запросов не больше прежнего (состояние 1 + настройки 5 + курс 1 + цены ≤ 4 + записи 10 + 2)', withCounters <= 23, true);
 await runFeed(env, F);
 check('повторная проверка не удваивает счётчики', counted(), { ...want, checks: 3 });
 
@@ -176,7 +176,7 @@ const now = Date.now();
 const today = berlinDay(new Date(now));
 let rep = await dayStats(env, today, now);
 const topPart = (t) => (t.split('🔝 <b>Лучшие за день</b>\n')[1] ?? '').split('\n\n')[0].split('\n').filter(Boolean);
-check('топ по убыванию маржи', topPart(rep.text).map((l) => l.match(/\+(\d+) %/)[1]), ['200', '30', '25']);
+check('топ по убыванию маржи', topPart(rep.text).map((l) => l.match(/\+(\d+) %/)[1]), ['194', '26', '23']);
 check('топ 🤝: предложение', topPart(rep.text)[2].includes('800 € → предложить 720 €'), true);
 check('кнопка ◀ на сегодня', rep.markup.inline_keyboard[0].length, 1);
 

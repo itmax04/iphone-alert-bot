@@ -1,8 +1,9 @@
 // Команды и кнопки Telegram: /feeds (ленты: просмотр и выключение), /mode, /price, /sell, /stats (src/daystats.js), сообщения продавцам.
 
 import { feedUrl } from './kleinanzeigen.js';
-import { getPriceFilter, savePriceFilter, applyPriceCommand, describePriceFilter, applySellCommand, describeSellTable, getMode, saveMode, getSelect, saveSelect, getUaSettings, saveUaSettings, applyDefectCommand, applyFeeCommand, describeDefects, describeFee } from './settings.js';
-import { getSellTable, saveSellTable, eurRate, marketMedian, uaBasis } from './market.js';
+import { getPriceFilter, savePriceFilter, applyPriceCommand, describePriceFilter, applySellCommand, describeSellTable, getMode, saveMode, getSelect, saveSelect, getUaSettings, saveUaSettings, applyDefectCommand, describeDefects } from './settings.js';
+import { getSellTable, saveSellTable, eurRate, marketMedian } from './market.js';
+import { defectDiscount, FIXED_COSTS_EUR } from './scenarios.js';
 import { parseSelectArg } from './select.js';
 import { sellerMessages, decodeDefects } from './messages.js';
 import { FEEDS, GROUPS, getFeedState, frequencyOf, berlinDay } from './feeds.js';
@@ -17,12 +18,11 @@ export const COMMANDS = [
   { command: 'found', description: 'Давно висят: недельные и двухнедельные объявления' },
   { command: 'feeds', description: 'Ленты: последние объявления, вкл/выкл' },
   { command: 'mode', description: 'Режим: наблюдение или отправка' },
-  { command: 'target', description: 'Цель: маржа к медиане рынка, %' },
+  { command: 'target', description: 'Цель: маржа к цене покупки, %' },
   { command: 'haggle', description: 'Максимальный запас торга, %' },
   { command: 'minprofit', description: 'Минимальная маржа в € (off — выключить)' },
   { command: 'sell', description: 'Мои цены продажи в Украине (можно списком)' },
   { command: 'defect', description: 'Скидки за дефект, ₴' },
-  { command: 'fee', description: 'Комиссия OLX' },
   { command: 'price', description: 'Фильтр цены' },
   { command: 'models', description: 'Какие модели распознаю и как их называть' },
   { command: 'stats', description: 'Статистика за день: /stats, /stats вчера, /stats 28.11' },
@@ -115,10 +115,10 @@ async function letterFacts(env, item, defects, battery) {
   const market = await marketMedian(env, item.model, item.storage);
   let repairEur = 0;
   if (defects.length) {
-    const [table, rate, ua] = await Promise.all([getSellTable(env), eurRate(env), getUaSettings(env)]);
-    const basis = uaBasis(item.model, item.storage, defects, table, rate, ua);
+    const [rate, ua] = await Promise.all([eurRate(env), getUaSettings(env)]);
+    const discount = defectDiscount(defects, rate, ua);
     // Частичную сумму за ремонт не выдаём: скидка /defect должна быть задана на все названные дефекты.
-    repairEur = basis && !basis.unpriced.length ? basis.defectEur : 0;
+    repairEur = discount.unpriced.length ? 0 : discount.defectEur;
   }
   return { defects, battery, median: market?.median ?? null, days: item.checked_at && !item.gone ? Math.floor((item.checked_at - item.sent_at) / 86400000) : null, repairEur };
 }
@@ -213,13 +213,13 @@ async function commandSell(env, text) {
       '<code>/sell 13 Pro 15500</code> — для любой памяти\n' +
       '<code>/sell 15 Pro 256 off</code> — удалить\n' +
       'Списком: <code>/sell</code> и дальше по позиции в строке.\n\n' +
-      '<i>Где цена задана, отбираю по чистой марже: продажа − скидки за дефект (/defect) − комиссия OLX (/fee) − цена покупки. ' +
-      'Доставку и растаможку не вычитаю. Для остальных моделей — по медиане Kleinanzeigen.</i>',
+      `<i>Отбираю по свежим ценам OLX из ночного обхода; эта таблица — там, где их нет. Из выручки вычитаю скидки за дефект (/defect) ` +
+      `и ${FIXED_COSTS_EUR} € расходов. Растаможку не вычитаю. Без цен OLX и /sell — по медиане Kleinanzeigen.</i>`,
   );
   for (const part of parts) await sendText(env, part);
 }
 
-/** /defect и /fee — настройки чистой маржи (settings.ua). */
+/** /defect — скидки за дефект (settings.ua). */
 async function commandDefect(env, text) {
   const ua = await getUaSettings(env);
   const result = applyDefectCommand(text, ua.defect);
@@ -229,27 +229,19 @@ async function commandDefect(env, text) {
     env,
     `${result.message ? `✅ ${escapeHtml(result.message)}\n\n` : ''}${notUnderstood(result.errors)}🔧 <b>Скидки за дефект</b> (насколько дешевле продадите, ₴)\n${describeDefects(result.defect)}\n\n` +
       '<code>/defect back 2500</code> · <code>/defect display off</code> · <code>/defect off</code>\n' +
-      '<i>Действуют там, где задана цена /sell. Дефект ищу по словам в немецком тексте — проверяйте объявление. ' +
+      '<i>Вычитаются из всех сценариев: OLX, /sell и медианы. Дефект ищу по словам в немецком тексте — проверяйте объявление. ' +
       'Аккумулятор ниже 80% считается дефектом. iCloud/MDM — пометка 🚨.</i>',
   );
 }
 
-async function commandFee(env, text) {
-  const ua = await getUaSettings(env);
-  const result = applyFeeCommand(text, ua.fee);
-  if (result.error) return sendText(env, `⚠️ ${escapeHtml(result.error)}`);
-  if (result.message) await saveUaSettings(env, { ...ua, fee: result.fee });
-  await sendText(
-    env,
-    `${result.message ? `✅ ${escapeHtml(result.message)}\n\n` : ''}🏷 <b>Комиссия OLX:</b> ${describeFee(result.fee)}\n\n` +
-      '<code>/fee 2 20 499</code> — процент, фиксированная часть ₴, максимум ₴ · <code>/fee off</code> · <code>/fee default</code>',
-  );
-}
+const commandFee = (env) =>
+  sendText(env, `🏷 Отдельной комиссии OLX больше нет: она входит в фиксированные <b>${FIXED_COSTS_EUR} €</b> расходов, которые вычитаются из выручки.`);
 
 function describeSelect(sel) {
   return (
     '🎯 <b>Отбор</b>\n' +
-    `Цель: маржа от <b>${sel.target}%</b> к цене покупки. С ценой /sell — чистая (продажа − дефекты − комиссия OLX − цена), без неё — медиана рынка − цена.\n` +
+    `Цель: маржа от <b>${sel.target}%</b> к цене покупки по реалистичному сценарию: нижняя четверть OLX, без данных OLX — цена /sell, без неё — медиана Kleinanzeigen. ` +
+    `Из выручки вычтены скидки /defect и ${FIXED_COSTS_EUR} € расходов.\n` +
     `Запас торга: не больше <b>${sel.haggle}%</b> (VB 10%, срочность +5%, цена снижена или висит давно +5%, Festpreis 0%).\n` +
     `Минимальная маржа: <b>${sel.minprofit == null ? 'выключена' : `${sel.minprofit} €`}</b>.\n\n` +
     '✅ уже выгодно — цель достигается по цене объявления\n🤝 выгодно после торга — подскажу, сколько предложить\n\n' +
@@ -296,16 +288,16 @@ async function commandHelp(env) {
       'Регионы: Berlin, Hamburg, вся Mecklenburg-Vorpommern, Schleswig-Holstein, Brandenburg.\n\n' +
       '📱 телефоны (iPhone 11+, Samsung, Pixel) — Berlin и Hamburg раз в ~3,5 минуты, остальные регионы раз в 7 минут\n📲 iPad · 💻 MacBook · ⌚ Apple Watch — раз в 30 минут\n\n' +
       'Присылаю только выгодные объявления, где модель распознана однозначно (/models):\n' +
-      '✅ уже выгодно — маржа к медиане рынка не меньше цели (/target, по умолчанию 20%)\n' +
+      '✅ уже выгодно — маржа реалистичного сценария не меньше цели (/target, по умолчанию 20%)\n' +
       '🤝 выгодно после торга — подсказываю, сколько предложить (/haggle)\n' +
-      'Где задана цена /sell — считаю чистую маржу перепродажи на OLX (/defect, /fee), иначе — по медиане Kleinanzeigen.\n' +
+      `Ночью смотрю цены OLX и считаю три сценария (позитивный, реалистичный, негативный) за вычетом /defect и ${FIXED_COSTS_EUR} € расходов. Нет данных OLX — по цене /sell, иначе по медиане Kleinanzeigen.\n` +
       'Выгодные с дефектом или признаками обмана присылаю с пометкой 🔧 / 🚨. Аксессуары не присылаю. Днём со звуком, с 22:00 до 08:00 — без звука.\n\n' +
-      '<b>В каждом объявлении</b>\n💰 сравнение с обычной ценой на Kleinanzeigen · 🇺🇦 расчёт по вашей цене продажи (/sell) · 🔧 дефект · 🔁 обмен\n' +
+      '<b>В каждом объявлении</b>\n💰 сравнение с обычной ценой на Kleinanzeigen · 🇺🇦 сценарии продажи (OLX, /sell или медиана) · 🔧 дефект · 🔁 обмен\n' +
       '✍️ Написать продавцу — готовое сообщение на немецком (два варианта: «ещё доступен?» и с ценой −10%)\n' +
       '🇺🇦 Цены OLX — по нажатию смотрю похожие б/у объявления частников на OLX.ua и считаю маржу (/sell не меняю)\n\n' +
       '<b>Команды</b>\n/found — давно висящие, 7+ и 14+ дней (<code>/found 14 be mac</code>)\n/feeds — ленты: последние объявления, выключить/включить\n/mode — наблюдение (только считать) или отправка\n' +
       '/target — цель маржи, %\n/haggle — максимальный запас торга, %\n/minprofit — минимальная маржа в €\n' +
-      '/sell — ваши цены продажи в Украине (₴, можно списком)\n/defect — скидки за дефект (₴)\n/fee — комиссия OLX\n/price — фильтр цены (общий и по моделям)\n' +
+      '/sell — ваши цены продажи в Украине (₴, можно списком)\n/defect — скидки за дефект (₴)\n/price — фильтр цены (общий и по моделям)\n' +
       '/models — какие модели распознаю\n/stats — статистика за день (<code>/stats вчера</code>, <code>/stats 28.11</code>)\n\n' +
       'Каждый вечер в 21:00 — итоги дня.',
   );
@@ -344,7 +336,7 @@ export async function handleUpdate(env, update) {
   if (['/price', 'цена'].includes(cmd)) return commandPrice(env, text);
   if (['/sell', 'продажа'].includes(cmd)) return commandSell(env, text);
   if (cmd === '/defect') return commandDefect(env, text);
-  if (cmd === '/fee') return commandFee(env, text);
+  if (cmd === '/fee') return commandFee(env);
   if (['/models', 'модели'].includes(cmd)) return commandModels(env);
   if (['/target', '/haggle', '/minprofit'].includes(cmd)) return commandSelect(env, cmd.slice(1), text);
   if (['/stats', 'стат', '/стат'].includes(cmd)) return sendDayStats(env, text.replace(/^\S+/, ''));

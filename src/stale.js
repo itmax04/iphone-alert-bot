@@ -7,8 +7,9 @@
 
 import { parseNumber } from './kleinanzeigen.js';
 import { FIXED_RE, round5, DEFAULT_SELECT } from './select.js';
-import { marketMedian, getSellTable, sellPriceUah, eurRate, uaBasis } from './market.js';
-import { getSelect, getUaSettings } from './settings.js';
+import { priceData, getSellTable, eurRate } from './market.js';
+import { saleBasis, sellPriceUah, usableOlx } from './scenarios.js';
+import { getSelect } from './settings.js';
 import { sendText, escapeHtml } from './telegram.js';
 
 const DAY = 24 * 3600 * 1000;
@@ -90,7 +91,7 @@ export function parseListing(html) {
 
 /**
  * Открывает самое «просроченное» объявление очереди. Возвращает { id, outcome } или null, если очередь пуста.
- * outcome: gone | live | error. До 7 запросов D1: очередь, медиана, настройки, /sell, курс, комиссия, запись.
+ * outcome: gone | live | error. До 8 запросов D1: очередь, медиана вместе с OLX (и разовая отметка _meta), настройки, /sell, курс (раз в 12 ч ещё запись), запись.
  */
 export async function recheckOne(env, now = Date.now()) {
   const row = await env.DB.prepare(
@@ -121,13 +122,11 @@ export async function recheckOne(env, now = Date.now()) {
     return { id: row.id, outcome: 'error', status: r.status };
   }
 
-  const [market, sel, sellTable] = await Promise.all([marketMedian(env, row.model, row.storage), getSelect(env), getSellTable(env)]);
-  // Есть цена /sell — считаем, как при отборе: вместо медианы чистая выручка (в очереди только объявления без дефектов).
-  let value = market?.median;
-  if (sellPriceUah(sellTable, row.model, row.storage) != null) {
-    const [rate, uaSettings] = await Promise.all([eurRate(env), getUaSettings(env)]);
-    value = uaBasis(row.model, row.storage, [], sellTable, rate, uaSettings)?.revenueEur ?? value;
-  }
+  const [{ market, olx }, sel, sellTable] = await Promise.all([priceData(env, row.model, row.storage), getSelect(env), getSellTable(env)]);
+  // Считаем, как при отборе (реалистичный сценарий; в очереди только объявления без дефектов). Курс нужен лишь для OLX и /sell.
+  const needRate = usableOlx(olx, now) || sellPriceUah(sellTable, row.model, row.storage) != null;
+  const rate = needRate ? await eurRate(env) : null;
+  const value = saleBasis({ model: row.model, storage: row.storage, olx, sellTable, market, rate, now }).scenarios.realistic;
   const price = listing.price;
   const days = Math.floor((now - row.sent_at) / DAY);
   const dropped = price != null && row.price != null && price < row.price;

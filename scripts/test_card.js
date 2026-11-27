@@ -125,6 +125,8 @@ const stmt = (sql, args = []) => ({
 const env = { DB: { prepare: (sql) => stmt(sql), batch: async (l) => l.forEach(run) }, TELEGRAM_TOKEN: 't', TELEGRAM_CHAT_ID: '1', AI: ai };
 sqlite.prepare("INSERT INTO market VALUES ('iPhone 14', '128 GB', 600, 520, 12, ?)").run(NOW);
 sqlite.prepare("INSERT INTO market VALUES ('_meta', '*', 0, 0, 0, ?)").run(NOW);
+// Курс в кэше: без него runFeed пошёл бы за ним в сеть.
+sqlite.prepare("INSERT INTO settings (key, value) VALUES ('rate', ?)").run(JSON.stringify({ uahPerEur: 50, fetchedAt: Date.now() }));
 
 const ad = (num, title = 'iPhone 14 128GB', price = 350) =>
   `<article class="aditem" data-adid="${num}" data-href="/s-anzeige/x/${num}-173-1"><p>10115 Berlin</p><p>${price} €</p><script type="application/ld+json">${JSON.stringify({ title, description: '', contentUrl: 'https://img/list.jpg' })}</script></article>`;

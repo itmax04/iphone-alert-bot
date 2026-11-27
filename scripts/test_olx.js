@@ -1,7 +1,7 @@
 // Локальная проверка кнопки «🇺🇦 Цены OLX» (src/olx.js; node:sqlite). Заголовки — из живых ответов OLX 27.11 (укр./рус.),
 // цены и ссылки в фикстуре вымышленные. Сеть, Telegram и caches подменены.
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { sectionOf, searchQuery, normalizeTitle, recognizeOffer, isRejected, comparables, summarize, olxReport, olxText, MIN_OFFERS } from '../src/olx.js';
 import { handleUpdate } from '../src/commands.js';
 import { itemKeyboard, FEEDS } from '../src/feeds.js';
@@ -118,16 +118,16 @@ check('пусто', summarize([]), { n: 0, p25: null, median: null, cheapest: []
 
 // --- Отчёт ---
 const rate = { uahPerEur: 50 };
-const ua = { fee: { percent: 2, fixed: 20, max: 499 }, defect: { display: 2500 } };
+const ua = { defect: { display: 2500 } };
 const item = { id: 'ka:1', model: 'iPhone 15 Pro', storage: '256 GB', price: 450, cur_price: null, s_offer: 400 };
 const text = olxText(item, { ...sum, at: 0 }, { rate, ua, defects: [] });
 // 25250 − OLX 499 (2 % + 20 = 525, максимум 499) = 24751 ₴ = 495,02 € → +45 € (10%) при 450 €, +95 € (24%) при 400 €
 check('отчёт: объявления, квартиль и медиана в ₴ и €', [/объявлений частников: 6/.test(text), text.includes(`Нижняя четверть <b>${(25250).toLocaleString('ru-RU')} ₴</b> (≈ 505 €)`), text.includes('(≈ 530 €)')], [true, true, true]);
-check('отчёт: маржа по цене и по предложению', [text.includes('• по цене 450 €: <b>+45 €</b> (+10%)'), text.includes('• при предложении 400 €: <b>+95 €</b> (+24%)')], [true, true]);
+check('отчёт: маржа по цене и по предложению', [text.includes('• по цене 450 €: <b>+37 €</b> (+8%)'), text.includes('• при предложении 400 €: <b>+87 €</b> (+22%)')], [true, true]);
 check('отчёт: 3 ссылки и оговорка', [(text.match(/<a href="https:\/\/www\.olx\.ua\//g) || []).length, text.includes('Это цены объявлений, не продаж.')], [3, true]);
-check('дешевле рынка нет — минус', olxText({ ...item, price: 600, s_offer: null }, { ...sum, at: 0 }, { rate, ua }).includes('• по цене 600 €: <b>−105 €</b> (−17%)'), true);
+check('дешевле рынка нет — минус', olxText({ ...item, price: 600, s_offer: null }, { ...sum, at: 0 }, { rate, ua }).includes('• по цене 600 €: <b>−113 €</b> (−19%)'), true);
 const withDefects = olxText(item, { ...sum, at: 0 }, { rate, ua, defects: ['display', 'back'] });
-check('дефекты: скидка /defect вычтена, без скидки — названы', [withDefects.includes(`дефекты ${(2500).toLocaleString('ru-RU')} ₴`), withDefects.includes('скидка не задана'), withDefects.includes('по цене 450 €: <b>−4 €</b>')], [true, true, true]);
+check('дефекты: скидка /defect вычтена, без скидки — названы', [withDefects.includes(`дефекты ${(2500).toLocaleString('ru-RU')} ₴`), withDefects.includes('скидка не задана'), withDefects.includes('по цене 450 €: <b>−13 €</b>')], [true, true, true]);
 check('перепроверенная цена важнее первой, предложение не ниже неё не показываем', [olxText({ ...item, cur_price: 380 }, { ...sum, at: 0 }, { rate, ua }).includes('по цене 380 €'), olxText({ ...item, cur_price: 380 }, { ...sum, at: 0 }, { rate, ua }).includes('при предложении')], [true, false]);
 check('нет курса — без маржи и €', [olxText(item, { ...sum, at: 0 }, { rate: null, ua }).includes('нет курса'), olxText(item, { ...sum, at: 0 }, { rate: null, ua }).includes('≈')], [true, false]);
 const few = olxText(item, { ...summarize(found.slice(0, MIN_OFFERS - 1)), at: 0 }, { rate, ua });
@@ -220,9 +220,11 @@ await handleUpdate(env, { message: { chat: { id: 1 }, text: '/stats' } });
 await handleUpdate(env, { callback_query: { id: 'q', data: 'feeds', message: { chat: { id: 1 }, message_id: 1 } } });
 check('команды и другие кнопки на OLX не ходят', olxCalls.length, 0);
 
-// --- Только по кнопке: olx.js не подключён к cron ---
-const sources = ['index.js', 'feeds.js', 'stale.js', 'found.js', 'card.js', 'market.js', 'settings.js'].map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'));
-check('olx.js импортирует только commands.js', sources.some((s) => /olx\.js/.test(s)), false);
+// --- Запросы к OLX — только по кнопке и из ночного обхода ---
+const importersOf = (file) => readdirSync(new URL('../src/', import.meta.url))
+  .filter((f) => new RegExp(`from '\\./${file}\\.js'`).test(readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'))).sort();
+check('olx.js импортируют только кнопка и ночной обход', importersOf('olx'), ['commands.js', 'olxsweep.js']);
+check('ночной обход подключён только к cron (index.js)', importersOf('olxsweep'), ['index.js']);
 
 console.log(failed ? `\nFAIL: ${failed}` : '\nALL PASS');
 process.exit(failed ? 1 : 0);

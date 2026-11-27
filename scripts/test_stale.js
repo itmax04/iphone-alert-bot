@@ -123,7 +123,7 @@ let r = await recheckOne(env, NOW);
 check('живо: цена 450, снижена, подходит', r, { id: 'ka:1', outcome: 'live', price: 450, dropped: true, match: true });
 check('живо: запрос без редиректа', requests.at(-1)[1], 'manual');
 check('живо: записано (7 дней, цена снижена → 20 % → 360 €)', one("SELECT cur_price, check_n, gone, s_offer, s_pct, next_at = ? AS next10 FROM items WHERE id = 'ka:1'", NOW + 3 * DAY),
-  { cur_price: 450, check_n: 1, gone: 0, s_offer: 360, s_pct: 66.7, next10: 1 });
+  { cur_price: 450, check_n: 1, gone: 0, s_offer: 360, s_pct: 61.7, next10: 1 }); // выручка по медиане: 600 − 18 €
 status = 301; body = '';
 r = await recheckOne(env, NOW);
 check('снято (301 на категорию)', [r.id, r.outcome, one("SELECT gone, check_n, next_at, s_offer FROM items WHERE id = 'ka:2'")], ['ka:2', 'gone', { gone: 1, check_n: 1, next_at: null, s_offer: null }]);
@@ -145,7 +145,7 @@ const rep = await staleReport(env, NOW + 1000);
 check('отчёт отправлен: 3 перепроверено (ka:1, ka:2, ka:3)', [rep.sent, rep.rows, rep.shown], [true, 3, 1]);
 const msg = telegram.at(-1);
 check('отчёт: цифры', /Перепроверено: 3 · продано или снято: 1 · подходит: 1/.test(msg.text), true);
-check('отчёт: предложение, процент, дни, снижение', /предложите <b>360 €<\/b> → <b>\+66\.7%<\/b> · висит 7 дней · ⬇️ цена снижена \(было 500 €\)/.test(msg.text), true);
+check('отчёт: предложение, процент, дни, снижение', /предложите <b>360 €<\/b> → <b>\+61\.7%<\/b> · висит 7 дней · ⬇️ цена снижена \(было 500 €\)/.test(msg.text), true);
 check('отчёт: кнопка «Написать продавцу» → lt:<id>', msg.reply_markup.inline_keyboard[0][0], { text: '✍️ 1. Написать продавцу', callback_data: 'lt:ka:1' });
 check('в топе отмечено: top_price = 450', one("SELECT top_price FROM items WHERE id = 'ka:1'").top_price, 450);
 telegram = [];

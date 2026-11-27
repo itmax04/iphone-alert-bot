@@ -1,9 +1,9 @@
-// Цены на OLX.ua — ТОЛЬКО по нажатию кнопки «🇺🇦 Цены OLX» (решение владельца 27.11): без cron, без автообновления,
-// /sell не заполняется. Публичный JSON сайта /api/v1/offers — внутренний адрес, не документированный API
-// (проверено 27.11: из Cloudflare этого аккаунта — 200, с домашнего IP — 403). Не ответил — сообщаем код, без повторов
-// и без обхода защиты. Результат кэшируется на 6 ч (caches.default), D1 не используется.
+// Цены на OLX.ua. Запросы — только из двух мест (решения владельца 27.11): кнопка «🇺🇦 Цены OLX» (commands.js) и
+// ночной обход (olxsweep.js, таблица olx). /sell не заполняется. Публичный JSON сайта /api/v1/offers — внутренний
+// адрес, не документированный API (проверено 27.11: из Cloudflare этого аккаунта — 200, с домашнего IP — 403).
+// Не ответил — сообщаем код, без повторов и без обхода защиты. Отчёт кнопки кэшируется на 6 ч (caches.default).
 import { identify } from './catalog.js';
-import { uaBasis } from './market.js';
+import { saleBasis, MIN_OFFERS, FIXED_COSTS_EUR } from './scenarios.js';
 import { DEFECT_TYPES } from './defects.js';
 import { escapeHtml } from './telegram.js';
 
@@ -11,8 +11,8 @@ const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (
 const OFFSETS = [0, 50]; // две страницы: третья не укладывается в CPU
 const TIMEOUT_MS = 10000;
 const CACHE_SECONDS = 6 * 3600;
-export const MIN_OFFERS = 5; // меньше — «мало данных», маржу не считаем
 const CHEAPEST = 3;
+export { MIN_OFFERS }; // меньше — «мало данных», маржу не считаем
 
 // Разделы OLX по началу ключа модели: телефоны 85, планшеты 3731, ноутбуки 80, смарт-часы 3806.
 const SECTIONS = [
@@ -161,22 +161,29 @@ async function fetchPage(query, section, offset) {
 const cacheKey = (model, storage) => `https://olx-cache.invalid/v1/${encodeURIComponent(model)}/${encodeURIComponent(storage || 'any')}`;
 
 /**
- * Рынок OLX для модели и варианта: { n, p25, median, cheapest, at, partial?, cached? }.
+ * Запрос OLX без кэша: { n, p25, median, cheapest, partial, refused } (refused — 'HTTP 403' / 'HTTP 429' одной из страниц).
  * Бросает Error, если OLX не ответил ни на одну страницу или раздел для модели неизвестен.
  */
-export async function olxReport(env, item, rate = null, now = Date.now()) {
+export async function olxMarket(item, rate = null) {
   const section = sectionOf(item.model);
   if (!section) throw new Error('для этой модели нет раздела OLX');
+  const query = searchQuery(item.model, item.storage);
+  const pages = await Promise.all(OFFSETS.map((offset) => fetchPage(query, section.id, offset)));
+  if (pages.every((p) => p.error)) throw new Error(pages[0].error);
+  const found = comparables(pages.flatMap((p) => p.data || []), item.model, item.storage, rate);
+  const refused = pages.find((p) => p.error === 'HTTP 403' || p.error === 'HTTP 429')?.error ?? null;
+  return { ...summarize(found), partial: pages.some((p) => p.error), refused };
+}
+
+/** Отчёт для кнопки: olxMarket с кэшем на 6 ч — { …, at, cached? }. */
+export async function olxReport(env, item, rate = null, now = Date.now()) {
   const cache = globalThis.caches?.default;
   const key = cacheKey(item.model, item.storage);
   const hit = await cache?.match(key).then((r) => r?.json()).catch(() => null);
   if (hit && now - hit.at < CACHE_SECONDS * 1000) return { ...hit, cached: true };
 
-  const query = searchQuery(item.model, item.storage);
-  const pages = await Promise.all(OFFSETS.map((offset) => fetchPage(query, section.id, offset)));
-  if (pages.every((p) => p.error)) throw new Error(pages[0].error);
-  const partial = pages.some((p) => p.error);
-  const result = { ...summarize(comparables(pages.flatMap((p) => p.data || []), item.model, item.storage, rate)), at: now };
+  const { partial, refused, ...market } = await olxMarket(item, rate);
+  const result = { ...market, at: now };
   // Неполный ответ не кэшируем: следующее нажатие спросит заново.
   if (!partial) {
     await cache?.put(key, new Response(JSON.stringify(result), { headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${CACHE_SECONDS}` } })).catch(() => {});
@@ -191,8 +198,8 @@ const signed = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n)}`;
 export const olxHead = (item) => `🇺🇦 <b>OLX · ${escapeHtml([item.model, item.storage].filter(Boolean).join(' '))}</b>`;
 
 /**
- * Короткий отчёт (HTML). Маржа — uaBasis с нижней четвертью OLX вместо /sell: те же комиссия /fee и скидки /defect.
- * Ручная таблица /sell не читается и не меняется.
+ * Короткий отчёт (HTML). Маржа — реалистичный сценарий saleBasis (нижняя четверть этого отчёта): те же расходы 18 €
+ * и скидки /defect, что при отборе. Ручная таблица /sell не читается и не меняется.
  */
 export function olxText(item, data, { rate = null, ua, defects = [], now = Date.now() }) {
   const lines = [`${olxHead(item)} — объявлений частников: ${data.n}`];
@@ -203,18 +210,18 @@ export function olxText(item, data, { rate = null, ua, defects = [], now = Date.
   } else {
     const eur = (n) => (rate?.uahPerEur ? ` (≈ ${Math.round(n / rate.uahPerEur)} €)` : '');
     lines.push(`Нижняя четверть <b>${uah(data.p25)}</b>${eur(data.p25)}`, `Медиана ${uah(data.median)}${eur(data.median)}`);
-    const basis = uaBasis(item.model, item.storage, defects, { [`${item.model}|*`]: data.p25 }, rate, ua);
+    const basis = saleBasis({ model: item.model, storage: item.storage, defects, olx: { ...data, updated_at: now }, rate, ua, now });
     const price = item.cur_price ?? item.price;
-    if (!basis) {
+    if (basis.source !== 'olx') {
       lines.push('Маржу не считаю: нет курса НБУ.');
     } else if (price > 0) {
       const margin = (buy) => {
-        const gain = basis.revenueEur - buy;
+        const gain = basis.scenarios.realistic - buy;
         return `<b>${signed(Math.round(gain))} €</b> (${signed(Math.round((gain / buy) * 100))}%)`;
       };
       lines.push(
         '',
-        `Чистая маржа от нижней четверти (− комиссия OLX ${uah(basis.feeUah)}${basis.dedUah ? `, − дефекты ${uah(basis.dedUah)}` : ''}):`,
+        `Чистая маржа от нижней четверти (− расходы ${FIXED_COSTS_EUR} €${basis.dedUah ? `, − дефекты ${uah(basis.dedUah)}` : ''}):`,
         `• по цене ${price} €: ${margin(price)}`,
       );
       if (item.s_offer > 0 && item.s_offer < price) lines.push(`• при предложении ${item.s_offer} €: ${margin(item.s_offer)}`);

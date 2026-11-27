@@ -10,7 +10,8 @@ import { fetchFeed, parseArticle } from './kleinanzeigen.js';
 import { recognize, batteryOf, tagsOf } from './filters.js';
 import { getPriceFilter, priceRejectReason, priceCap, budgetReject, getMode, getSelect, getUaSettings } from './settings.js';
 import { DEFECT_TYPES, defectsOf, isHealthFigure, lockWarning } from './defects.js';
-import { eurRate, getSellTable, uaBasis, recordPrice, marketMedian, scamAndDeal } from './market.js';
+import { eurRate, getSellTable, recordPrice, priceData, scamAndDeal } from './market.js';
+import { saleBasis, defectDiscount } from './scenarios.js';
 import { evaluate, SEND_CLASSES } from './select.js';
 import { staleCandidateAt } from './stale.js';
 import { sendText, sendItem, escapeHtml } from './telegram.js';
@@ -53,9 +54,10 @@ export function feedFor(cron, date) {
   return cron === CRON_SLOW ? SLOW[Math.floor(minute / 2) % SLOW.length] : FAST[minute % FAST.length];
 }
 
+/** Дневная частота. Ночью (00:00–07:00 по Берлину) каждый второй запуск занят перепроверками и обходом OLX — вдвое реже. */
 export function frequencyOf(feed) {
-  if (feed.group.key !== 'ph') return 'раз в 30 мин';
-  return PHONE_CYCLE.filter((k) => k === feed.region.key).length === 2 ? 'раз в ~3,5 мин' : 'раз в 7 мин';
+  const day = feed.group.key !== 'ph' ? 'раз в 30 мин' : PHONE_CYCLE.filter((k) => k === feed.region.key).length === 2 ? 'раз в ~3,5 мин' : 'раз в 7 мин';
+  return `${day} (с 00:00 до 07:00 вдвое реже)`;
 }
 
 // --- Состояние ленты: какие номера новые (чистые функции, тест — scripts/test_feeds.js) ---
@@ -190,6 +192,30 @@ export function itemKeyboard(item, feed, defects = [], health = false) {
   };
 }
 
+const signed = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n)}`;
+const SHORT_DAY = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit' });
+
+/** Строки расчёта продажи (src/scenarios.js): выручка после расходов и скидок и маржа к цене покупки buy. */
+export function scenarioLines(basis, buy) {
+  const money = (revenue) => {
+    const out = `${signed(Math.round(revenue))} €`.replace('+', '');
+    if (!(buy > 0)) return out;
+    return `${out} → ${signed(Math.round(revenue - buy))} € (${signed(Math.round(((revenue - buy) / buy) * 100))} %)`;
+  };
+  const ded = basis.defectEur ? ` · дефекты −${basis.defectEur} € учтены` : '';
+  const { positive, realistic, negative } = basis.scenarios;
+  if (basis.source === 'olx') {
+    return [
+      `🇺🇦 OLX · ${basis.olx.n} объявл. · ${SHORT_DAY.format(new Date(basis.olx.updatedAt)).replace(/\.$/, '')}${ded}`,
+      `😊 позитивный: ${money(positive)}`,
+      `😐 реалистичный: ${money(realistic)}`,
+      `😟 негативный: ${money(negative)}`,
+    ];
+  }
+  if (basis.source === 'sell') return [`🇺🇦 ваша цена /sell: ${money(realistic)}${ded}`];
+  return [realistic == null ? 'ℹ️ нет данных OLX и медианы Kleinanzeigen' : `ℹ️ нет данных OLX — по медиане Kleinanzeigen: ${money(realistic)}${ded}`];
+}
+
 export function formatItem(item, feed, rec, battery, insight) {
   return cardLines(formatParts(item, feed, rec, battery, insight)).join('\n');
 }
@@ -212,8 +238,8 @@ export function formatParts(item, feed, rec, battery, insight) {
       ? `🚨 <b>ОСТОРОЖНО: ${reasons}</b>`
       : null;
   const lines = [];
-  const { ev, ua } = insight;
-  const margin = ua ? 'чистая маржа' : 'маржа';
+  const { ev, basis } = insight;
+  const margin = { olx: 'реалистичный сценарий', sell: 'маржа по цене /sell', ka: 'маржа по медиане' }[basis?.source] ?? 'маржа';
   if (ev.cls === 'deal') lines.push(`✅ <b>Уже выгодно: ${margin} +${ev.marginPct}% (+${ev.marginEur} €)</b>`);
   if (ev.cls === 'haggle') {
     lines.push(
@@ -225,18 +251,10 @@ export function formatParts(item, feed, rec, battery, insight) {
   }
   lines.push(`📍 ${escapeHtml(item.location || feed.region.name)} · ${escapeHtml(feed.name)}`);
   if (battery) lines.push(`🔋 Akku ${battery}%`);
-  if (ua) {
-    const uah = (n) => `${n.toLocaleString('ru-RU')} ₴`;
-    lines.push(
-      `🇺🇦 ${uah(ua.sellUah)}${ua.dedUah ? ` − дефекты ${uah(ua.dedUah)}` : ''} − OLX ${uah(ua.feeUah)} ≈ ${Math.round(ua.revenueEur)} €` +
-        (item.price != null ? ` · по цене объявления ${Math.round(ua.revenueEur - item.price)} €` : ''),
-    );
-  } else {
-    lines.push('ℹ️ нет цены OLX (/sell) — сравниваю с медианой Kleinanzeigen');
-  }
+  // Для 🤝 маржа сценариев — к цене предложения, иначе к цене объявления.
+  if (basis) lines.push(...scenarioLines(basis, ev.cls === 'haggle' ? ev.offer : item.price));
   for (const d of insight.defects) {
-    // Без цены /sell скидки не участвуют в расчёте — просто называем дефект.
-    const note = ua?.unpriced.includes(d) ? ` — скидка не задана, маржа её не учитывает (/defect ${d} …)` : '';
+    const note = !basis?.unpriced.includes(d) ? '' : insight.noRate ? ' — нет курса НБУ, маржа её не учитывает' : ` — скидка не задана, маржа её не учитывает (/defect ${d} …)`;
     lines.push(`🔧 ${DEFECT_TYPES[d].name}${note}`);
   }
   if (insight.market) {
@@ -252,8 +270,9 @@ export function formatParts(item, feed, rec, battery, insight) {
 
 // --- Проверка ленты ---
 
-// Лимиты бесплатного тарифа: 50 подзапросов и 50 запросов D1 на запуск. На объявление — чтение медианы и 2 записи
-// (плюс 5 чтений настроек и курс на запуск). Присылаемое — ещё до 2 запросов страницы, 6 переводов и 3 вызовов Telegram,
+// Лимиты бесплатного тарифа: 50 подзапросов и 50 запросов D1 на запуск. На объявление — чтение цен (market и olx одним
+// запросом) и 2 записи; на запуск — состояние ленты, 5 чтений настроек, курс (раз в 12 ч ещё запись), отметка _meta,
+// состояние и статистика: в наблюдении не больше 47. Присылаемое — ещё до 2 запросов страницы, 6 переводов и 3 вызовов Telegram,
 // поэтому карточек за запуск не больше MAX_PAGES_PER_RUN (src/card.js); при сбое страницы — до 2 вызовов Telegram.
 // Обычно новых 0–2, лимиты нужны после простоя (остальные — в следующий запуск).
 const MAX_SEND_PER_RUN = 6;
@@ -268,19 +287,21 @@ async function assess(env, feed, item, rec, ctx) {
   const text = `${item.title}\n${item.description}`;
   const battery = batteryOf(text);
   const defects = defectsOf(text, battery);
-  const ua = uaBasis(rec.model, rec.variant, defects, ctx.sellTable, ctx.rate, ctx.uaSettings);
-  if (priceRejectReason(item, rec.model, ctx.priceFilter, feed.group.key, ctx.sel.haggle, ua?.defectEur ?? 0)) return null;
-  const market = await marketMedian(env, rec.model, rec.variant);
+  // Скидка за дефект известна без чтения цен — отсеиваем по /price до запроса D1.
+  const { defectEur } = defectDiscount(defects, ctx.rate, ctx.uaSettings);
+  if (priceRejectReason(item, rec.model, ctx.priceFilter, feed.group.key, ctx.sel.haggle, defectEur)) return null;
+  const { market, olx } = await priceData(env, rec.model, rec.variant);
+  const basis = saleBasis({ model: rec.model, storage: rec.variant, defects, olx, sellTable: ctx.sellTable, market, rate: ctx.rate, ua: ctx.uaSettings, now: ctx.now });
   const { warnings, dealPercent } = scamAndDeal(item, market);
   const lock = lockWarning(text);
   if (lock) warnings.push(lock);
   const tags = tagsOf(item, rec);
-  const ev = evaluate(item, market, tags, ctx.sel, ctx.now, ua);
+  const ev = evaluate(item, basis, tags, ctx.sel, ctx.now);
   // Потолок /price — по цене, которую реально заплатить (для 🤝 — по предложению после торга).
   const cap = priceCap(ctx.priceFilter, rec.model, feed.group.key);
   if (budgetReject(item, ev, cap)) return null;
   const risky = warnings.length > 0 || defects.length > 0 || tags.some((t) => t.startsWith('🔧'));
-  return { battery, health: isHealthFigure(text), defects, ua, market, warnings, dealPercent, tags, ev, cap, risky };
+  return { battery, health: isHealthFigure(text), defects, basis, noRate: !ctx.rate, market, warnings, dealPercent, tags, ev, cap, risky };
 }
 
 export async function runFeed(env, feed) {
@@ -324,8 +345,8 @@ export async function runFeed(env, feed) {
     const byNum = new Map(articles.map((a) => [a.num, a]));
     const [mode, priceFilter, sel, sellTable, uaSettings] = await Promise.all([getMode(env), getPriceFilter(env), getSelect(env), getSellTable(env), getUaSettings(env)]);
     const send = mode === 'send';
-    // От /sell зависит класс, поэтому курс нужен и в наблюдении; пустая таблица — курс не запрашиваем.
-    const rate = Object.keys(sellTable).length ? await eurRate(env) : null;
+    // От цен OLX и /sell зависит класс, поэтому курс нужен и в наблюдении. Нет курса — отбор по медиане.
+    const rate = await eurRate(env);
     const silent = isNight(now);
     const ctx = { priceFilter, sel, sellTable, uaSettings, rate, now };
     let pages = 0;
@@ -377,7 +398,7 @@ export async function runFeed(env, feed) {
         }
       }
 
-      const { battery, ua, market, ev, risky } = a;
+      const { battery, basis, ev, risky } = a;
       const wanted = SEND_CLASSES.includes(ev.cls); // ✅ уже выгодно или 🤝 выгодно после торга
       let msgId = null;
       if (send && wanted) {
@@ -404,7 +425,7 @@ export async function runFeed(env, feed) {
       const itemWrite = env.DB.prepare(
           `INSERT OR REPLACE INTO items (id, city, model, storage, battery, price, negotiable, title, location, url, sent_at, msg_id, class, next_at, s_offer, m_pct, m_eur)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).bind(item.id, feed.id, rec.model, rec.variant, battery, item.price, item.negotiable ? 1 : 0, item.title.slice(0, 200), item.location, item.url, now, msgId, ev.cls, risky ? null : staleCandidateAt(item, ua ? { median: ua.revenueEur } : market, ev.cls, sel, now), ev.cls === 'haggle' ? ev.offer : null, ev.marginPct ?? null, ev.marginEur ?? null);
+        ).bind(item.id, feed.id, rec.model, rec.variant, battery, item.price, item.negotiable ? 1 : 0, item.title.slice(0, 200), item.location, item.url, now, msgId, ev.cls, risky ? null : staleCandidateAt(item, basis.scenarios.realistic == null ? null : { median: basis.scenarios.realistic }, ev.cls, sel, now), ev.cls === 'haggle' ? ev.offer : null, ev.marginPct ?? null, ev.marginEur ?? null);
       // Карточка уже в чате — запоминаем сразу: обрыв запуска (CPU) не должен прислать её повторно.
       // Порог и страницу не трогаем, их считает nextState в конце; pending — чтобы после обрыва не забыть про переполнение
       // (новых в следующий раз будет меньше порога). Не больше MAX_PAGES_PER_RUN лишних batch за запуск.

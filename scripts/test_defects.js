@@ -1,10 +1,9 @@
-// Локальная проверка этапа «цена»: дефекты по немецкому тексту, блокировка iCloud/MDM, комиссия OLX и чистая маржа,
-// /sell списком, /defect, /fee, runFeed (отбор по UA, дефектные присылаются, в «давно висят» не попадают; node:sqlite).
+// Локальная проверка этапа «цена»: дефекты по немецкому тексту, блокировка iCloud/MDM,
+// /sell списком, /defect, /fee, runFeed (отбор по /sell, дефектные присылаются, в «давно висят» не попадают; node:sqlite).
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { defectsOf, lockWarning } from '../src/defects.js';
-import { olxFee, uaBasis } from '../src/market.js';
-import { applySellCommand, applyDefectCommand, applyFeeCommand, DEFAULT_FEE, priceRejectReason, saveMode } from '../src/settings.js';
+import { applySellCommand, applyDefectCommand, priceRejectReason, saveMode } from '../src/settings.js';
 import { runFeed, FEEDS } from '../src/feeds.js';
 import { splitText, handleUpdate } from '../src/commands.js';
 
@@ -60,20 +59,8 @@ check('Fernverwaltung — пометка', Boolean(lockWarning('zeigt Fernverwal
 check('«keine iCloud Sperre» — нет', lockWarning('keine iCloud Sperre, kein MDM'), null);
 check('«nicht iCloud gesperrt» — нет', lockWarning('ist nicht iCloud gesperrt'), null);
 
-// --- Комиссия и выручка ---
-check('комиссия: 2 % + 20', olxFee(10000, DEFAULT_FEE), 220);
-check('комиссия: потолок 499', olxFee(32000, DEFAULT_FEE), 499);
-check('комиссия: выручка 0 — 0', olxFee(0, DEFAULT_FEE), 0);
-const table = { 'iPhone 14|128 GB': 20000 };
-const rate = { uahPerEur: 50 };
-const settings = { fee: DEFAULT_FEE, defect: { back: 2500 } };
-check('выручка: без дефектов (20000 − 420) / 50', uaBasis('iPhone 14', '128 GB', [], table, rate, settings),
-  { revenueEur: 391.6, sellUah: 20000, dedUah: 0, feeUah: 420, defectEur: 0, unpriced: [] });
-check('выручка: крышка −2500, дисплей без скидки', uaBasis('iPhone 14', '128 GB', ['back', 'display'], table, rate, settings),
-  { revenueEur: 342.6, sellUah: 20000, dedUah: 2500, feeUah: 370, defectEur: 50, unpriced: ['display'] });
-check('выручка: скидки больше цены — 0', uaBasis('iPhone 14', '128 GB', ['back'], table, rate, { fee: DEFAULT_FEE, defect: { back: 90000 } }).revenueEur, 0);
-check('выручка: нет цены /sell — null', uaBasis('iPhone 13', '128 GB', [], table, rate, settings), null);
-check('выручка: нет курса — null', uaBasis('iPhone 14', '128 GB', [], table, null, settings), null);
+const table = { 'iPhone 14|128 GB': 20000 }; // формулы сценариев — scripts/test_scenarios.js
+
 check('/price до оценки учитывает скидку за дефект', priceRejectReason({ price: 400 }, 'iPhone 14', { max: 300 }, 'ph', 20, 50), null);
 
 // --- /sell списком ---
@@ -94,16 +81,12 @@ for (const line of ['15 Pro 256гб — 32000', '15 Pro 256 ГБ 32000', '15 Pro
   check(`/sell «${line}» — память не теряется`, applySellCommand(`/sell ${line}`, {}).table, { 'iPhone 15 Pro|256 GB': 32000 });
 }
 
-// --- /defect и /fee ---
+// --- /defect ---
 check('/defect back 2500', applyDefectCommand('/defect back 2500', {}).defect, { back: 2500 });
 check('/defect списком, по-русски', applyDefectCommand('/defect\nдисплей 4000\nАккумулятор — 1500\nface 3000', {}).defect, { display: 4000, battery: 1500, face: 3000 });
 check('/defect back off', applyDefectCommand('/defect back off', { back: 1, face: 2 }).defect, { face: 2 });
 check('/defect off', applyDefectCommand('/defect off', { back: 1 }).defect, {});
 check('/defect неизвестный тип — error', Boolean(applyDefectCommand('/defect wheel 100', {}).error), true);
-check('/fee 2 20 499', applyFeeCommand('/fee 2 20 499', DEFAULT_FEE).fee, DEFAULT_FEE);
-check('/fee 2,5% 10 300', applyFeeCommand('/fee 2,5% 10 300', DEFAULT_FEE).fee, { percent: 2.5, fixed: 10, max: 300 });
-check('/fee off → комиссия 0', olxFee(32000, applyFeeCommand('/fee off', DEFAULT_FEE).fee), 0);
-check('/fee мусор — error', Boolean(applyFeeCommand('/fee abc', DEFAULT_FEE).error), true);
 
 const long = Array.from({ length: 200 }, (_, i) => `• позиция ${i} — 10 000 ₴ ≈ 200 €`).join('\n');
 check('длинный список режется по строкам без потерь', [splitText(long).every((c) => c.length <= 3500), splitText(long).join('\n') === long], [true, true]);
@@ -137,11 +120,15 @@ globalThis.fetch = async (url, init) => {
   throw new Error(`unexpected fetch ${url}`);
 };
 const say = (text) => handleUpdate(env, { message: { chat: { id: 1 }, text } });
-await say('/sell\n14 128 25000'); // выручка (25000 − 499) / 50 = 490 €
-await say('/defect back 5000'); // с крышкой (20000 − 420) / 50 = 391,6 €
+// Прежняя запись /fee остаётся в D1, но не используется и не стирается.
+sqlite.prepare("INSERT INTO settings (key, value) VALUES ('ua', ?)").run(JSON.stringify({ fee: { percent: 2, fixed: 20, max: 499 }, defect: {} }));
+await say('/sell\n14 128 25000'); // выручка 25000 / 50 − 18 = 482 €
+await say('/defect back 5000'); // с крышкой 20000 / 50 − 18 = 382 €
+sentTexts = [];
 await say('/fee 2 20 499');
+check('/fee: комиссия входит в 18 €', [sentTexts.length, sentTexts[0].includes('входит в фиксированные <b>18 €</b>')], [1, true]);
 check('команды: /sell сохранён', JSON.parse(sqlite.prepare("SELECT value FROM settings WHERE key = 'sell'").get().value), { 'iPhone 14|128 GB': 25000 });
-check('команды: /defect и /fee сохранены вместе', JSON.parse(sqlite.prepare("SELECT value FROM settings WHERE key = 'ua'").get().value), { fee: DEFAULT_FEE, defect: { back: 5000 } });
+check('команды: /defect сохранён, старое fee не стёрто, /fee ничего не меняет', JSON.parse(sqlite.prepare("SELECT value FROM settings WHERE key = 'ua'").get().value), { fee: { percent: 2, fixed: 20, max: 499 }, defect: { back: 5000 } });
 await saveMode(env, 'send');
 
 const F = FEEDS.find((f) => f.id === 'ph-be');
@@ -153,9 +140,9 @@ pageHtml = `<ul id="srchrslt-adtable">${old}</ul>`;
 await runFeed(env, F);
 sentTexts = [];
 pageHtml = `<ul id="srchrslt-adtable">${
-  ad(10100, 'iPhone 14 128GB', 350) + // UA: 490 против 350 — +40 %
-  ad(10101, 'iPhone 14 128GB', 450) + // UA: цели нет, хотя медиана 600 дала бы +33 %
-  ad(10102, 'iPhone 14 128GB', 300, 'Rückglas ist gesprungen') + // 391,6 против 300 — +30 %
+  ad(10100, 'iPhone 14 128GB', 350) + // /sell: 482 против 350 — +37,7 %
+  ad(10101, 'iPhone 14 128GB', 450) + // /sell: цели нет, хотя медиана 600 дала бы +29 %
+  ad(10102, 'iPhone 14 128GB', 300, 'Rückglas ist gesprungen') + // 382 против 300 — +27 %
   ad(10103, 'iPhone 13 128GB', 400, 'Display defekt, iCloud gesperrt') + // нет /sell — медиана, с пометками
   ad(10104, 'iPhone 14 128GB', 360, 'Rückglas ist gesprungen') + // без скидки был бы deal; с крышкой — нет
   old
@@ -169,18 +156,26 @@ check('runFeed: дефект без VB — 🤝 предложить цену м
 check('runFeed: присланы все выгодные', [10100, 10101, 10102, 10103, 10104].map((n) => rows[`ka:${n}`].msg_id != null), [true, false, true, true, true]);
 check('runFeed: чистые — в очереди «давно висят», дефектные — нет', [10100, 10102, 10103, 10104].map((n) => rows[`ka:${n}`].next_at != null), [true, false, false, false]);
 const [clean, broken, locked] = sentTexts;
-check('сообщение: чистая маржа и расчёт', [clean.includes('чистая маржа +40%'), /🇺🇦 25\s000 ₴ − OLX 499 ₴ ≈ 490 €/.test(clean)], [true, true]);
+check('сообщение: маржа и расчёт по /sell, без разбивки расходов', [clean.includes('маржа по цене /sell +37.7%'), clean.includes('🇺🇦 ваша цена /sell: 482 € → +132 € (+38 %)'), /перевоз|комисс/.test(clean)], [true, true, false]);
 check('сообщение: без пометок о дефекте', clean.includes('🔧'), false);
-check('сообщение: дефект и скидка', [broken.includes('🔧 задняя крышка'), /дефекты 5\s000 ₴/.test(broken)], [true, true]);
-check('сообщение: без /sell — «нет цены OLX», дисплей и 🚨', [locked.includes('нет цены OLX'), locked.includes('🔧 дисплей'), locked.includes('блокировка iCloud')], [true, true, true]);
+check('сообщение: дефект и скидка', [broken.includes('🔧 задняя крышка'), broken.includes('дефекты −100 € учтены')], [true, true]);
+check('сообщение: без OLX и /sell — по медиане, дисплей и 🚨', [locked.includes('ℹ️ нет данных OLX — по медиане Kleinanzeigen: 582 €'), locked.includes('🔧 дисплей'), locked.includes('блокировка iCloud')], [true, true, true]);
 
 // --- Перепроверка «давно висят» считает по /sell, а не по медиане ---
 const { recheckOne } = await import('../src/stale.js');
 sqlite.prepare('UPDATE items SET next_at = NULL').run();
 sqlite.prepare("UPDATE items SET next_at = 1, sent_at = ?, price = 400 WHERE id = 'ka:10100'").run(NOW - 7 * 86400000);
 globalThis.fetch = async () => ({ status: 200, text: async () => '<div id="viewad-main"><h2 id="viewad-price">400 € VB</h2></div>' });
-await recheckOne(env, NOW); // выручка 490: 340 € → +44 %; по медиане 600 было бы +76 %
-check('перепроверка: маржа по чистой выручке', { ...sqlite.prepare("SELECT s_offer, s_pct FROM items WHERE id = 'ka:10100'").get() }, { s_offer: 340, s_pct: 44.1 });
+await recheckOne(env, NOW); // выручка 482: 340 € → +41,8 %; по медиане 600 было бы +71 %
+check('перепроверка: маржа по цене /sell', { ...sqlite.prepare("SELECT s_offer, s_pct FROM items WHERE id = 'ka:10100'").get() }, { s_offer: 340, s_pct: 41.8 });
+// Свежий OLX важнее /sell: p25 24 000 ₴ → 462 € → при 340 € +35,9 %.
+sqlite.prepare("INSERT INTO olx (model, storage, n, p25, median, updated_at, tried_at) VALUES ('iPhone 14', '128 GB', 9, 24000, 26000, ?, ?)").run(NOW, NOW);
+sqlite.prepare("UPDATE items SET next_at = 1, check_n = 0 WHERE id = 'ka:10100'").run();
+const realNow = Date.now;
+Date.now = () => realNow() + 11 * 60000; // кэш цен в памяти живёт 10 минут по Date.now — иначе прочитается строка без OLX
+await recheckOne(env, NOW);
+Date.now = realNow;
+check('перепроверка: свежий OLX важнее /sell', { ...sqlite.prepare("SELECT s_offer, s_pct FROM items WHERE id = 'ka:10100'").get() }, { s_offer: 340, s_pct: 35.9 });
 
 console.log(failed ? `\n${failed} FAILED` : '\nALL PASS');
 process.exit(failed ? 1 : 0);
