@@ -1,8 +1,8 @@
 # Handoff — iphone-alert-bot
 
-## 28.11: ЭТАП 1 «MCP» (проба) — код готов, ревью закрыто, ждёт разрешений владельца — читать первым (план — следующий раздел)
-**Identity:** main, `4f6f592`. Не закоммичено: этот файл, `AGENTS.md`, `README.md`, `scripts/test_olx.js`, `scripts/test_card.js`,
-`src/card.js`, `src/index.js`, `src/olx.js`, новые `src/mcp.js`, `scripts/test_mcp.js`. Файлы правит сессия «MCP код ревью и исправления».
+## 28.11: ЭТАП 1 «MCP» (проба) — ВЫЛОЖЕНО 28.11, ждёт MCP_SECRET и пробы из claude.ai — читать первым (план — следующий раздел)
+**Identity:** main; код — коммит `f0cbd12` (не отправлен в origin: push не просили). Deploy 28.11, Version ID
+`6001793b-2640-4bca-b9d9-0862690a6cc4`. Разрешение владельца: «разрешаю» (28.11) на commit и deploy.
 **Сделано:** `src/mcp.js` (`read_ad` минимум, `ad_photo`, `olx_probe` без параметров: iPhone 13 128 GB, любой ответ и отказ
 кэшируется 6 ч); маршрут `/mcp/<MCP_SECRET>` (секрет < 32 знаков = не задан → 404; `/.well-known/*` → 404); в `fetchAdPage`
 код `http` и редирект только на `https://www.kleinanzeigen.de/s-anzeige/…<номер>-…`; в `olxMarket` — `codes` (кнопка и обход не изменены).
@@ -18,10 +18,15 @@
 - Повтор правок (sonnet medium, 4 вызова) — approve-with-notes, P1/P2 нет; P3: `finally` снимал чужую метку → снимает только свою (`probeSince === now`). Origin `null`, `claude.ai@evil.com`, «claude.ai.» отвергаются; Claude-коннектор с сервера Origin не шлёт.
 **Проверено после всех правок:** `node --check`, все 15 тестов PASS, `wrangler deploy --dry-run` ok, `npm run check` 20/20 OK.
 `wrangler dev` после правок не повторялся.
-**Не проверено:** OLX (с Mac не вызывать), claude.ai/телефон, `cpuTime`, `cached: true` у пробы после deploy, шлёт ли Claude `Origin`
-(если коннектор получает 403 — смотреть заголовок в tail, не цитируя URL).
-**Next:** спросить владельца про `MCP_SECRET` (вводит сам), deploy и commit (разрешений НЕТ) → проба из claude.ai и телефона,
-`cpuTime` по tail (URL с секретом не цитировать). OLX отказывает или фото не видно → не обходить, к владельцу.
+**Проверено на выложенном:** `/` 200; `/mcp` и `/mcp/<неверный>` 404; `/.well-known/…` 404; `/telegram` без заголовка 403;
+tail 150 с после deploy — 3 cron-запуска, все ok, без exceptions, cpuTime 22 / 14 / 6 мс. Перед commit повторены `node --check`,
+15 тестов, `npm run check` 20/20, dry-run.
+**`MCP_SECRET` НЕ ЗАДАН** (`secret list`: только RUN_KEY, TELEGRAM_*, WEBHOOK_SECRET) → `/mcp` отвечает 404. Вводит владелец сам.
+**Не проверено:** OLX через MCP (с Mac не вызывать), claude.ai/телефон, видно ли фото, `cpuTime` инструментов, `cached: true`
+у повторной пробы, шлёт ли Claude `Origin` (если коннектор получает 403 — смотреть заголовок в tail, не цитируя URL).
+**Next:** после секрета и подключения коннектора — проба из claude.ai и с телефона: `olx_probe` дважды (второй `cached: true`),
+`read_ad` по живой ссылке, `ad_photo`; во время неё tail с выводом только статуса и `cpuTime` (URL с секретом не печатать).
+Результат — сюда. OLX отказывает или фото не видно → не обходить, к владельцу.
 
 ## 28.11: ПЛАН «MCP для Claude: оценка объявления по ссылке» — СОГЛАСОВАН владельцем 28.11
 **Identity:** main, `4f6f592`; не закоммичен только этот файл. Код не писался, ничего не запускалось и не выкладывалось.
