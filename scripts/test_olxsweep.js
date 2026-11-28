@@ -237,6 +237,28 @@ queries = [];
 await marketMedian(env, 'Pixel 8', '256 GB');
 check('кэш: повторного запроса нет', queries.length, 0);
 
+// Память не распознана: olx — младшего варианта (по объёму, ТБ после ГБ, без LTE раньше LTE), медиана — по модели целиком.
+for (const s of ['1 TB', '256 GB', '128 GB', '*']) addKey('Pixel 9 Pro', s, 9);
+for (const s of ['1 TB', '256 GB', '128 GB']) olxPut('Pixel 9 Pro', s, parseInt(s, 10));
+addKey('Pixel 9 Pro', '64 GB', 4); // меньше 5 цен — не вариант
+addKey('iPhone 13', '*', 1000);
+addKey('iPhone 13', '64 GB', 13); // меньше 2 % цен модели — ошибки в объявлениях
+addKey('iPhone 13', '128 GB', 700);
+olxPut('iPhone 13', '64 GB', 6);
+olxPut('iPhone 13', '128 GB', 12);
+check('редкий вариант (< 2 %) младшим не считается', (await priceData(env, 'iPhone 13', null)).olx.variant, '128 GB');
+for (const s of ['128 GB LTE', '128 GB', '512 GB']) addKey('iPad 10', s, 9);
+olxPut('iPad 10', '128 GB LTE', 6);
+olxPut('iPad 10', '128 GB', 7);
+for (const s of ['128 GB', '256 GB']) addKey('Pixel 7', s, 9);
+olxPut('Pixel 7', '256 GB', 11);
+queries = [];
+const young = await priceData(env, 'Pixel 9 Pro', null);
+check('без памяти: olx младшего варианта, одним запросом', [young.olx.variant, young.olx.n, young.market.count, queries.filter((q) => /FROM olx/.test(q)).length], ['128 GB', 128, 9, 1]);
+check('без памяти: сначала без LTE', (await priceData(env, 'iPad 10', null)).olx.variant, '128 GB');
+check('младший не обойдён — старший не подставляется', (await priceData(env, 'Pixel 7', null)).olx, null);
+check('с памятью — свой вариант', (await priceData(env, 'Pixel 9 Pro', '256 GB')).olx.variant, '256 GB');
+
 // До первого ночного пересчёта (market без _meta) — тоже одним запросом, вместе с olx.
 const { priceData: fresh } = await import('../src/market.js?legacy');
 sqlite.exec('DELETE FROM market');

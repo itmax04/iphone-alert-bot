@@ -207,6 +207,7 @@ export function scenarioLines(basis, buy) {
   if (basis.source === 'olx') {
     return [
       `🇺🇦 OLX · ${basis.olx.n} объявл. · ${SHORT_DAY.format(new Date(basis.olx.updatedAt)).replace(/\.$/, '')}${ded}`,
+      ...(basis.olx.assumed ? [`❔ память не распознана — цены OLX за младший вариант, ${basis.olx.assumed}`] : []),
       `😊 позитивный: ${money(positive)}`,
       `😐 реалистичный: ${money(realistic)}`,
       `😟 негативный: ${money(negative)}`,

@@ -29,7 +29,7 @@ export function defectDiscount(defects, rate, ua) {
 }
 
 /**
- * @param olx строка таблицы olx { n, p25, median, updated_at } или null; market — медиана Kleinanzeigen или null.
+ * @param olx строка таблицы olx { n, p25, median, updated_at, variant? } или null; market — медиана Kleinanzeigen или null.
  * @returns {{ source: 'olx'|'sell'|'ka', scenarios: { positive, realistic, negative }, dedUah, defectEur, unpriced,
  *   sellUah?: number, olx?: { n, updatedAt } }} — выручка в € после расходов и скидок. positive/negative есть только
  *   у OLX; realistic === null — сравнивать не с чем. Без курса — только медиана Kleinanzeigen.
@@ -41,7 +41,9 @@ export function saleBasis({ model, storage, defects = [], olx = null, sellTable 
   if (rate?.uahPerEur) {
     if (usableOlx(olx, now)) {
       const scenarios = { positive: revenue(olx.median), realistic: revenue(olx.p25), negative: revenue(Math.round(olx.p25 * NEGATIVE_FACTOR)) };
-      return { source: 'olx', scenarios, ...discount, olx: { n: olx.n, updatedAt: olx.updated_at } };
+      // Память не распознана — цены младшего варианта (priceData); какого именно, пишем в сообщении.
+      const assumed = !storage && olx.variant && olx.variant !== '*' ? { assumed: olx.variant } : {};
+      return { source: 'olx', scenarios, ...discount, olx: { n: olx.n, updatedAt: olx.updated_at, ...assumed } };
     }
     const sellUah = sellPriceUah(sellTable, model, storage);
     if (sellUah != null) return { source: 'sell', scenarios: only(revenue(sellUah)), ...discount, sellUah };

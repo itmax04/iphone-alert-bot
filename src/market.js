@@ -105,13 +105,21 @@ const marketCache = new Map(); // на время жизни запуска
 const CACHE_TTL = 10 * 60 * 1000;
 
 // Строка olx — третьей/второй частью того же запроса: отдельное чтение вывело бы runFeed за 50 запросов D1.
-const OLX_PART = "SELECT 'olx' AS src, NULL AS price, median, p25, n, updated_at FROM olx WHERE model = ?1 AND storage = ?2";
-const MARKET_SQL = `SELECT 'market' AS src, NULL AS price, median, p25, count AS n, NULL AS updated_at FROM market WHERE model = ?1 AND storage = ?2
-  UNION ALL ${OLX_PART}`;
+const olxPart = (storageExpr) => `SELECT 'olx' AS src, NULL AS price, median, p25, n, updated_at, storage AS variant FROM olx WHERE model = ?1 AND storage = ${storageExpr}`;
+// Память не распознана — цены OLX младшего варианта модели (решение владельца 28.11): по объёму, без LTE раньше LTE.
+// Варианты — из market (≥ 5 цен), как в очереди обхода; нет их (Apple Watch Ultra) — строка '*'. Вариант с долей < 2 % цен
+// модели — ошибки в объявлениях (iPhone 13 на 64 GB не бывает), не младший.
+const YOUNGEST = `COALESCE((SELECT storage FROM market WHERE model = ?1 AND storage <> '*' AND count >= 5
+    AND count * 50 >= COALESCE((SELECT count FROM market WHERE model = ?1 AND storage = '*'), 0)
+  ORDER BY CAST(storage AS INTEGER) * (CASE WHEN storage LIKE '% TB%' THEN 1024 ELSE 1 END), storage LIKE '% LTE%', storage LIMIT 1), '*')`;
+const OLX_PART = olxPart('?2');
+const OLX_YOUNGEST_PART = olxPart(YOUNGEST);
+const marketSql = (storage) => `SELECT 'market' AS src, NULL AS price, median, p25, count AS n, NULL AS updated_at, NULL AS variant FROM market WHERE model = ?1 AND storage = ?2
+  UNION ALL ${storage ? OLX_PART : OLX_YOUNGEST_PART}`;
 // Старый способ (до первого пересчёта): 400 самых дешёвых цен — медиана занижена; только пока market пуста.
-const legacySql = (storage) => `SELECT 'price' AS src, price, NULL AS median, NULL AS p25, NULL AS n, NULL AS updated_at FROM
+const legacySql = (storage) => `SELECT 'price' AS src, price, NULL AS median, NULL AS p25, NULL AS n, NULL AS updated_at, NULL AS variant FROM
   (SELECT price FROM prices WHERE model = ?1 ${storage ? 'AND storage = ?2' : ''} AND seen_at > ?3 ORDER BY price LIMIT 400)
-  UNION ALL ${OLX_PART}`;
+  UNION ALL ${storage ? OLX_PART : OLX_YOUNGEST_PART}`;
 
 function legacyMedian(rows) {
   const prices = rows.filter((r) => r.src === 'price').map((r) => r.price).sort((a, b) => a - b);
@@ -123,12 +131,12 @@ function legacyMedian(rows) {
 
 const olxRow = (rows) => {
   const row = rows.find((r) => r.src === 'olx');
-  return row ? { n: row.n, p25: row.p25, median: row.median, updated_at: row.updated_at } : null;
+  return row ? { n: row.n, p25: row.p25, median: row.median, updated_at: row.updated_at, variant: row.variant } : null;
 };
 
 /**
  * Всё о ценах пары модель+вариант одним запросом D1: медиана Kleinanzeigen и строка ночного обхода OLX
- * (свежесть и число объявлений проверяет saleBasis).
+ * (свежесть и число объявлений проверяет saleBasis). Без storage медиана — по модели целиком, а olx — младшего варианта.
  * @returns {{ market: { median: number, p25: number|null, count: number }|null, olx: object|null }}
  */
 export async function priceData(env, model, storage) {
@@ -145,7 +153,7 @@ export async function priceData(env, model, storage) {
     const { results } = await env.DB.prepare(legacySql(storage)).bind(model, variant, since).all();
     return { market: legacyMedian(results), olx: olxRow(results) }; // до первого ночного пересчёта не кэшируем надолго
   }
-  const { results } = await env.DB.prepare(MARKET_SQL).bind(model, variant).all();
+  const { results } = await env.DB.prepare(marketSql(storage)).bind(model, variant).all();
   const row = results.find((r) => r.src === 'market');
   const value = {
     market: row ? { median: Math.round(row.median), p25: Math.round(row.p25), count: row.n } : null,

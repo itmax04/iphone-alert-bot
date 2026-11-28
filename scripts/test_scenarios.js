@@ -63,6 +63,10 @@ check('/sell — одна строка, скидка названа', scenarioLi
 check('медиана — «нет данных OLX»', scenarioLines(saleBasis({ ...base, olx: null, sellTable: {} }), 400), ['ℹ️ нет данных OLX — по медиане Kleinanzeigen: 582 € → +182 € (+46 %)']);
 check('нечем сравнить', scenarioLines(nothing, 400), ['ℹ️ нет данных OLX и медианы Kleinanzeigen']);
 
+const young = saleBasis({ ...base, storage: null, olx: { ...full.olx, p25: 24000, median: 26500, n: 23, updated_at: full.olx.updatedAt, variant: '128 GB' } });
+check('без памяти: в сообщении назван младший вариант', [young.olx.assumed, scenarioLines(young, 400)[1], scenarioLines(young, 400).length], ['128 GB', '❔ память не распознана — цены OLX за младший вариант, 128 GB', 5]);
+check('память известна или строка «*» — пометки нет', [saleBasis({ ...base, olx: { n: 23, p25: 24000, median: 26500, updated_at: full.olx.updatedAt, variant: '128 GB' } }).olx?.assumed, saleBasis({ ...base, storage: null, olx: { n: 23, p25: 24000, median: 26500, updated_at: full.olx.updatedAt, variant: '*' } }).olx?.assumed], [undefined, undefined]);
+
 const insight = (basis, ev) => ({ warnings: [], tags: [], defects: [], ev, cap: null, market: null, basis });
 const text = formatItem({ price: 400, title: 't', location: '10115 Berlin' }, FEEDS[0], { model: 'iPhone 14', variant: '128 GB' }, null, insight(full, evaluate({ ...item, price: 400 }, full, [], DEFAULT_SELECT, NOW)));
 check('сообщение: ✅ называет реалистичный сценарий, разбивки расходов нет',
