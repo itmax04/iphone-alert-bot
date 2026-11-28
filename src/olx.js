@@ -1,5 +1,5 @@
-// Цены на OLX.ua. Запросы — только из двух мест (решения владельца 27.11): кнопка «🇺🇦 Цены OLX» (commands.js) и
-// ночной обход (olxsweep.js, таблица olx). /sell не заполняется. Публичный JSON сайта /api/v1/offers — внутренний
+// Цены на OLX.ua. Запросы — только из трёх мест (решения владельца 27.11 и 28.11): кнопка «🇺🇦 Цены OLX» (commands.js),
+// ночной обход (olxsweep.js, таблица olx) и MCP по запросу владельца (mcp.js). /sell не заполняется. Публичный JSON сайта /api/v1/offers — внутренний
 // адрес, не документированный API (проверено 27.11: из Cloudflare этого аккаунта — 200, с домашнего IP — 403).
 // Не ответил — сообщаем код, без повторов и без обхода защиты. Отчёт кнопки кэшируется на 6 ч (caches.default).
 import { identify } from './catalog.js';
@@ -161,18 +161,20 @@ async function fetchPage(query, section, offset) {
 const cacheKey = (model, storage) => `https://olx-cache.invalid/v1/${encodeURIComponent(model)}/${encodeURIComponent(storage || 'any')}`;
 
 /**
- * Запрос OLX без кэша: { n, p25, median, cheapest, partial, refused } (refused — 'HTTP 403' / 'HTTP 429' одной из страниц).
- * Бросает Error, если OLX не ответил ни на одну страницу или раздел для модели неизвестен.
+ * Запрос OLX без кэша: { n, p25, median, cheapest, partial, refused, codes } (refused — 'HTTP 403' / 'HTTP 429' одной из
+ * страниц; codes — ответ каждой страницы). Бросает Error (с codes), если OLX не ответил ни на одну страницу, или без codes,
+ * если раздел для модели неизвестен.
  */
 export async function olxMarket(item, rate = null) {
   const section = sectionOf(item.model);
   if (!section) throw new Error('для этой модели нет раздела OLX');
   const query = searchQuery(item.model, item.storage);
   const pages = await Promise.all(OFFSETS.map((offset) => fetchPage(query, section.id, offset)));
-  if (pages.every((p) => p.error)) throw new Error(pages[0].error);
+  const codes = pages.map((p) => p.error ?? 'HTTP 200');
+  if (pages.every((p) => p.error)) throw Object.assign(new Error(pages[0].error), { codes });
   const found = comparables(pages.flatMap((p) => p.data || []), item.model, item.storage, rate);
   const refused = pages.find((p) => p.error === 'HTTP 403' || p.error === 'HTTP 429')?.error ?? null;
-  return { ...summarize(found), partial: pages.some((p) => p.error), refused };
+  return { ...summarize(found), partial: pages.some((p) => p.error), refused, codes };
 }
 
 /** Отчёт для кнопки: olxMarket с кэшем на 6 ч — { …, at, cached? }. */
@@ -182,7 +184,7 @@ export async function olxReport(env, item, rate = null, now = Date.now()) {
   const hit = await cache?.match(key).then((r) => r?.json()).catch(() => null);
   if (hit && now - hit.at < CACHE_SECONDS * 1000) return { ...hit, cached: true };
 
-  const { partial, refused, ...market } = await olxMarket(item, rate);
+  const { partial, refused, codes, ...market } = await olxMarket(item, rate);
   const result = { ...market, at: now };
   // Неполный ответ не кэшируем: следующее нажатие спросит заново.
   if (!partial) {

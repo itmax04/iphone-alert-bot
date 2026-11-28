@@ -28,8 +28,9 @@ const PAGE_TIMEOUT_MS = 10000;
 // --- Страница объявления ---
 
 /**
- * { status: 'ok', ad } | { status: 'gone' } | { status: 'error' }.
- * 301 бывает и у живого объявления (на канонический адрес с тем же номером) — по нему переходим один раз.
+ * { status: 'ok', ad } | { status: 'gone' } | { status: 'error' }; http — код последнего ответа (нет — не ответил).
+ * 301 бывает и у живого объявления (на канонический адрес с тем же номером) — по нему переходим один раз, и только
+ * на https://www.kleinanzeigen.de/s-anzeige/… (адрес объявления может прийти и от MCP).
  */
 export async function fetchAdPage(item) {
   const num = String(item.id).replace(/^ka:/, '');
@@ -44,14 +45,19 @@ export async function fetchAdPage(item) {
     if (REDIRECTS.includes(r.status)) {
       const location = r.headers.get('Location') || '';
       // Прочие перенаправления (проверка на бота, согласие, работы) — сбой, а не «снято»: объявление не теряем.
-      if (!location.includes(`/${num}-`)) return { status: PERMANENT.includes(r.status) && CATEGORY_RE.test(location) ? 'gone' : 'error' };
-      r = await request(new URL(location, item.url).href);
+      if (!location) return { status: 'error', http: r.status }; // пустой Location вёл бы на тот же адрес
+      const target = new URL(location, item.url);
+      const sameAd =
+        target.origin === 'https://www.kleinanzeigen.de' && target.pathname.startsWith('/s-anzeige/') && target.pathname.includes(`/${num}-`);
+      if (!sameAd) return { status: PERMANENT.includes(r.status) && CATEGORY_RE.test(location) ? 'gone' : 'error', http: r.status };
+      r = await request(target.href);
     }
-    if (r.status === 404 || r.status === 410) return { status: 'gone' };
-    if (r.status !== 200) return { status: 'error' };
+    const http = r.status;
+    if (http === 404 || http === 410) return { status: 'gone', http };
+    if (http !== 200) return { status: 'error', http };
     const ad = parseAdPage(await r.text());
-    if (!ad) return { status: 'error' };
-    return ad.paused || ad.deleted ? { status: 'gone' } : { status: 'ok', ad };
+    if (!ad) return { status: 'error', http };
+    return ad.paused || ad.deleted ? { status: 'gone', http } : { status: 'ok', ad, http };
   } catch (e) {
     console.error('ad page failed', item.id, e);
     return { status: 'error' };

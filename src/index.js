@@ -16,6 +16,7 @@ import { FEEDS, CRON_FAST, feedFor, runFeed } from './feeds.js';
 import { isRecheckSlot, recheckOne, staleReport, expireQueue } from './stale.js';
 import { isOlxSlot, sweepOne } from './olxsweep.js';
 import { sendText, call, escapeHtml } from './telegram.js';
+import { handleMcp, notFound } from './mcp.js';
 
 const KEEP_DAYS = 30;
 const DAILY_REPORT_HOUR = 21;
@@ -76,9 +77,13 @@ export default {
   },
 
   // /telegram — команды и кнопки (секрет в заголовке знает только Telegram).
+  // /mcp/<MCP_SECRET> — MCP для Claude (src/mcp.js).
   // /setup?key=<RUN_KEY> — подключить webhook и меню. /run?key=<RUN_KEY>&feed=<id ленты>|report|stale|recheck|market|olx — ручной запуск.
   async fetch(request, env) {
     const url = new URL(request.url);
+    // Клиенты MCP ищут здесь настройки OAuth; входа нет, а ответ 200 мог бы сбить их с толку.
+    if (url.pathname.startsWith('/.well-known/')) return notFound();
+    if (url.pathname === '/mcp' || url.pathname.startsWith('/mcp/')) return handleMcp(request, env);
     if (url.pathname === '/telegram' && request.method === 'POST') {
       if (!env.WEBHOOK_SECRET || request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.WEBHOOK_SECRET) {
         return new Response('forbidden', { status: 403 });

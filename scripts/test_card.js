@@ -54,6 +54,8 @@ serve(response(301, '', '/s-handy-telekom/c173'));
 check('301 на категорию — снято', [(await fetchAdPage(item)).status, seen.length], ['gone', 1]);
 serve(response(301, '', '/s-anzeige/neu/555-173-3331'), response(200, adPage()));
 check('301 на канонический адрес того же номера — живое', [(await fetchAdPage(item)).status, seen[1]], ['ok', 'https://www.kleinanzeigen.de/s-anzeige/neu/555-173-3331']);
+serve(response(301, ''), response(200, adPage()));
+check('301 без Location — сбой, тот же адрес второй раз не спрашиваем', [(await fetchAdPage(item)).status, seen.length], ['error', 1]);
 for (const [status, location] of [[302, '/sorry'], [307, '/s-handy-telekom/c173'], [301, '/consent']]) {
   serve(response(status, '', location));
   check(`${status} на ${location} — сбой, а не «снято»`, (await fetchAdPage(item)).status, 'error');

@@ -220,10 +220,11 @@ await handleUpdate(env, { message: { chat: { id: 1 }, text: '/stats' } });
 await handleUpdate(env, { callback_query: { id: 'q', data: 'feeds', message: { chat: { id: 1 }, message_id: 1 } } });
 check('команды и другие кнопки на OLX не ходят', olxCalls.length, 0);
 
-// --- Запросы к OLX — только по кнопке и из ночного обхода ---
+// --- Запросы к OLX — только по кнопке, из ночного обхода и из MCP ---
 const importersOf = (file) => readdirSync(new URL('../src/', import.meta.url))
   .filter((f) => new RegExp(`from '\\./${file}\\.js'`).test(readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'))).sort();
-check('olx.js импортируют только кнопка и ночной обход', importersOf('olx'), ['commands.js', 'olxsweep.js']);
+check('olx.js импортируют только кнопка, ночной обход и MCP', importersOf('olx'), ['commands.js', 'mcp.js', 'olxsweep.js']);
+check('MCP подключён только к HTTP-маршруту (index.js)', importersOf('mcp'), ['index.js']);
 check('ночной обход подключён только к cron (index.js)', importersOf('olxsweep'), ['index.js']);
 
 console.log(failed ? `\nFAIL: ${failed}` : '\nALL PASS');
