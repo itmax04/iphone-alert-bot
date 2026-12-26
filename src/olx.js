@@ -2,6 +2,7 @@
 // ночной обход (olxsweep.js, таблица olx) и MCP по запросу владельца (mcp.js). /sell не заполняется. Публичный JSON сайта /api/v1/offers — внутренний
 // адрес, не документированный API (проверено 27.11: из Cloudflare этого аккаунта — 200, с домашнего IP — 403).
 // Не ответил — сообщаем код, без повторов и без обхода защиты. Отчёт кнопки кэшируется на 6 ч (caches.default).
+import { sample, profile, variantOf } from './resale.js';
 import { identify } from './catalog.js';
 import { saleBasis, MIN_OFFERS, FIXED_COSTS_EUR } from './scenarios.js';
 import { DEFECT_TYPES } from './defects.js';
@@ -130,6 +131,27 @@ export function comparables(offers, model, storage, rate) {
   return out;
 }
 
+// Отдельная выборка для продажи в текущем состоянии. Учитываем также описание.
+export function saleSamples(offers, item, rate, now) {
+  const seen=new Set(), rows=[];
+  for(const o of offers){
+    if(!o.id || o.business || seen.has(o.id) || ACCESSORY.test(o.title||'')) continue;
+    seen.add(o.id);
+    const state=param(o,'state')?.key, grade=param(o,'condition_grade')?.key;
+    if((state && state!=='used') || grade==='for_parts') continue;
+    const title=(o.title||'').replace(NEGATED,' ');
+    if(/запчаст|на детал|на розбір|на разбор|обмін|обмен|реплік|копія|копия|викуп|скуп|рассроч|розстроч|куплю|чохол|чехол|коробка від|r-sim|icloud|bypass|mdm|заблок|lock(?!ed never)/iu.test(title.replace(/never[ -]?lock/ig,'')))continue;
+    const r=recognizeOffer(o);
+    if(!r || r.model!==item.model || variantOf(r.model,r.variant)!==variantOf(item.model,item.storage))continue;
+    const text=title+' '+String(o.description||'').slice(0,1200).replace(/<[^>]*>/g,' ');
+    const cond=profile(text);
+    if((grade==='defects'||isRejected(title)) && cond.key==='ok')continue;
+    const row=sample('UA',o.id,r.model,r.variant,text,priceUah(o,rate),safeUrl(o.url),now,cond);
+    if(row)rows.push(row);
+  }
+  return rows;
+}
+
 function quantile(sorted, q) {
   const pos = (sorted.length - 1) * q;
   const lo = Math.floor(pos);
@@ -172,15 +194,17 @@ export async function olxMarket(item, rate = null) {
   const pages = await Promise.all(OFFSETS.map((offset) => fetchPage(query, section.id, offset)));
   const codes = pages.map((p) => p.error ?? 'HTTP 200');
   if (pages.every((p) => p.error)) throw Object.assign(new Error(pages[0].error), { codes });
-  const found = comparables(pages.flatMap((p) => p.data || []), item.model, item.storage, rate);
+  const offers=pages.flatMap((p) => p.data || []);
+  const found = comparables(offers, item.model, item.storage, rate);
+  const samples=item.strict ? saleSamples(offers,item,rate,Date.now()) : undefined;
   const refused = pages.find((p) => p.error === 'HTTP 403' || p.error === 'HTTP 429')?.error ?? null;
-  return { ...summarize(found), partial: pages.some((p) => p.error), refused, codes };
+  return { ...summarize(found), ...(samples ? {samples} : {}), partial: pages.some((p) => p.error), refused, codes };
 }
 
 /** Отчёт для кнопки: olxMarket с кэшем на 6 ч — { …, at, cached? }. */
 export async function olxReport(env, item, rate = null, now = Date.now()) {
   const cache = globalThis.caches?.default;
-  const key = cacheKey(item.model, item.storage);
+  const key = cacheKey(item.model, item.storage)+(item.strict?'/strict':'');
   const hit = await cache?.match(key).then((r) => r?.json()).catch(() => null);
   if (hit && now - hit.at < CACHE_SECONDS * 1000) return { ...hit, cached: true };
 

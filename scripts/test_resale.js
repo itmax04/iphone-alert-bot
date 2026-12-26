@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import { profile, decide, quote, thresholds } from '../src/resale.js';
+const now = Date.now();
+const rows = [390, 400, 410, 420, 430, 440].map((price, i) => ({
+  price,
+  seen: now,
+  health: null,
+  ad: String(i),
+  url: 'https://www.kleinanzeigen.de/s-anzeige/x/' + i,
+}));
+const q = quote(rows, 'DE', null, null, now);
+assert.equal(q.n, 6);
+assert.equal(q.net, 380);
+assert.equal(quote(rows.slice(0, 4), 'DE', null, null, now), null);
+assert.equal(quote(rows, 'UA', null, null, now), null);
+assert.equal(quote(rows, 'UA', { uahPerEur: 50, fetchedAt: now - 3 * 86400000 }, null, now), null);
+assert.deepEqual(thresholds(299, 100), { DE: 399, UA: 417 });
+assert.deepEqual(thresholds(535, 100), { DE: 635, UA: 653 });
+assert.equal(profile('Rückglas gesprungen').key, 'back');
+assert.equal(profile('розбита задня кришка').key, 'back');
+assert.equal(profile('Дисплей без тріщин').key, 'ok');
+const input = { price: 280, goal: 100, cap: null, offer: 250, markets: { DE: q, UA: null }, reasons: [] };
+assert.equal(decide(input).cls, 'deal');
+assert.equal(decide({ ...input, price: 281 }).cls, 'haggle');
+assert.equal(decide({ ...input, reasons: ['недостаточно фото'] }).cls, 'review');
+assert.equal(decide({ ...input, markets: { DE: null, UA: null } }).cls, 'review');
+console.log('PASS resale');
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { writeSamples, sample, quotes } from '../src/resale.js';
+import { processOne, queueTrack } from '../src/inspection.js';
+import { reserve, parseVision } from '../src/vision.js';
+import { runFeed, FEEDS } from '../src/feeds.js';
+import { saveMode } from '../src/settings.js';
+import { handleUpdate } from '../src/commands.js';
+import { saleSamples } from '../src/olx.js';
+const sql = new DatabaseSync(':memory:');
+sql.exec(readFileSync(new URL('../db/schema.sql', import.meta.url), 'utf8'));
+sql.exec(readFileSync(new URL('../db/migrations/010_resale.sql', import.meta.url), 'utf8'));
+const stmt = (query, args = []) => ({
+  bind: (...v) => stmt(query, v),
+  run: async () => sql.prepare(query).run(...args),
+  first: async () => sql.prepare(query).get(...args) || null,
+  all: async () => ({ results: sql.prepare(query).all(...args) }),
+});
+const db = { prepare: stmt, batch: async (writes) => Promise.all(writes.map((w) => w.run())) };
+const env = { DB: db, RESALE: 'strict', VISION_PLAN: 'workers-free', AI: {}, TELEGRAM_CHAT_ID: 1, TELEGRAM_TOKEN: 'mock' };
+const model = 'iPhone 14 Pro';
+const ad = 'https://www.kleinanzeigen.de/s-anzeige/';
+const gallery = ['1', '2', '3'].map((n) => 'https://img.kleinanzeigen.de/test/' + n);
+const selection = rows.map((r, i) => sample('DE', i + 1, model, '256 GB', '', r.price, r.url, now));
+await writeSamples(db, selection).run();
+await writeSamples(db, selection).run();
+const original = { model, storage: '256 GB', id: 'ka:999' };
+assert.equal((await quotes(db, original, profile(''), null, now)).DE.n, 6);
+assert.equal((await quotes(db, original, profile('Rückglas gesprungen'), null, now)).DE, null);
+assert.equal((await quotes(db, { ...original, storage: null }, profile(''), null, now)).DE, null);
+const uaOffers = rows.map((r, i) => ({
+  id: 100 + i,
+  title: 'iPhone 14 Pro 256 GB',
+  description: 'розбита задня кришка',
+  url: 'https://www.olx.ua/test' + i,
+  params: [
+    { key: 'price', value: { value: r.price * 50, currency: 'UAH' } },
+    { key: 'condition_grade', value: { key: 'defects' } },
+  ],
+}));
+const uaRows = saleSamples(uaOffers, original, null, now);
+assert.equal(uaRows.length, 6);
+await writeSamples(db, uaRows).run();
+const rate = { uahPerEur: 50, fetchedAt: now };
+assert.equal((await quotes(db, original, profile('Rückglas gesprungen'), rate, now)).UA.net, 362);
+assert.equal((await quotes(db, original, profile(''), rate, now)).UA, null);
+await saveMode(env, 'send');
+sql.prepare("INSERT INTO settings VALUES ('rate',?)").run(JSON.stringify(rate));
+sql.prepare('INSERT INTO market VALUES (?,?,?,?,?,?)').run(model, '256 GB', 335, 310, 6, now);
+sql.prepare("INSERT INTO market VALUES ('_meta','*',0,0,0,?)").run(now);
+const messages = [];
+let current = 199;
+const article = (n) =>
+  '<article class="aditem" data-adid="' +
+  n +
+  '" data-href="/s-anzeige/x/' +
+  n +
+  '-173-1"><p>10115 Berlin</p><p>199 €</p><script type="application/ld+json">' +
+  JSON.stringify({ title: model + ' 256 GB', description: 'gebraucht' }) +
+  '</script></article>';
+let page = article(10000);
+globalThis.fetch = async (url, init) => {
+  if (url.startsWith('https://api.telegram.org/')) {
+    messages.push(JSON.parse(init.body));
+    return Response.json({ ok: true, result: { message_id: messages.length } });
+  }
+  if (url.startsWith(ad))
+    return new Response(
+      '<div id="viewad-main">' +
+        gallery.map((p) => '<img data-imgsrc="' + p + '">').join('') +
+        '<h1 id="viewad-title">iPhone 14 Pro 256 GB</h1><p id="viewad-price">' +
+        current +
+        ' €</p><p id="viewad-description-text">Gebraucht.</p></div>',
+    );
+  if (url.startsWith('https://www.kleinanzeigen.de/')) return new Response(page);
+  throw Error('unexpected request');
+};
+const vision = {
+  photos: ['on', 'back', 'sides'].map((v, i) => ({
+    n: i + 1,
+    views: [v, 'camera'],
+    clear: true,
+    issues: [],
+    battery: null,
+    storage: null,
+    cycles: null,
+  })),
+  conflict: false,
+  summary: 'Б/у',
+};
+assert.throws(() => parseVision({ response: vision }, 2));
+assert.throws(() => parseVision({ response: { ...vision, photos: [{}] } }, 1));
+env.inspectBatch = async () => ({ ...parseVision({ response: vision }, 3), digests: ['x', 'y', 'z'] });
+const feed = FEEDS[0];
+await runFeed(env, feed);
+page = article(10001) + page;
+assert.equal((await runFeed(env, feed)).matched, 1);
+assert.equal(messages.length, 0);
+const start = Date.now() + 100;
+assert.equal(await processOne(env, start), 'deal');
+assert.equal(await processOne(env, start), undefined);
+assert.equal(messages.length, 1);
+assert.match(messages[0].rich_message.html, /Проходит|Отличная/);
+const chat = { id: 1 };
+const dispatch = (text) => handleUpdate(env, { message: { chat, text } });
+const click = (data) => handleUpdate(env, { callback_query: { message: { chat }, id: 'q', data } });
+await click('track:ka:10001');
+current = 170;
+await queueTrack(env, start + 7 * 3600000);
+assert.equal(await processOne(env, start + 7 * 3600000), 'deal');
+assert.match(messages.at(-1).rich_message.html, /Цена снизилась/);
+await click('ask:ka:10001');
+assert.match(messages.at(-1).text, /Hallo/);
+await dispatch('/buy 10001 170');
+await dispatch('/sold 10001 350 UA 7');
+assert.match(messages.at(-1).text, /155 €/);
+await dispatch('/sold 10001 900 DE');
+assert.match(messages.at(-1).text, /не найдена/);
+await dispatch('/target 0');
+await dispatch('/minprofit 50');
+assert.match(messages.at(-1).text, /100 €/);
+const before = messages.length;
+await handleUpdate(env, { message: { chat: { id: 2 }, text: '/portfolio' } });
+assert.equal(before, messages.length);
+assert.equal(await reserve({ ...env, VISION_PLAN: 'paid' }, 1), false);
+for (let i = 0; i < 27; i++) await reserve(env, 8);
+await reserve(env, 6);
+assert.equal(await reserve(env, 1), false);
+page = article(10002) + page;
+await runFeed(env, feed);
+assert.equal(await processOne(env, Date.now() + 200), 'review');
+assert.equal(messages.length, before);
+const { digest } = await import('../src/trading.js');
+await digest(env, Date.now() + 1000);
+assert.equal(messages.at(-1).disable_notification, true);
+assert.match(messages.at(-1).text, /На проверку/);
+await click('again:ka:10002');
+assert.match(messages.at(-1).rich_message.html, /бесплатный лимит/);
+await saveMode(env, 'watch');
+assert.equal(await processOne(env, Date.now() + 500), undefined);
+console.log('PASS D1, full feed, AI, price drop, OLX, limits, Telegram, sales');
+await dispatch('/haggle abc');
+assert.match(messages.at(-1).text, /число/);
+assert.equal(profile('Rückglas gesprungen. Weiterer Defekt, Ursache unbekannt.').key, 'back+other');
+assert.equal(profile('Face ID defekt. Kamera funktioniert einwandfrei.').key, 'face');
+assert.equal(profile('Крышка разбита. Ещё дефект.').key, 'back+other');
+assert.equal(decide({ ...input, markets: { DE: q, UA: { ...q, net: 420, country: 'UA', wide: true } } }).country, 'DE');
+await dispatch('/найдено');
+assert.match(messages.at(-1).text, /review/);

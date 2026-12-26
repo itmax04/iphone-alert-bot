@@ -1,3 +1,5 @@
+import {strict,goalOf} from './resale.js';
+import {tradeCommands, tradeCommand, tradeCallback, extraPhoto, liveReport} from './trading.js';
 // Команды и кнопки Telegram: /feeds (ленты: просмотр и выключение), /mode, /price, /sell, /stats (src/daystats.js), сообщения продавцам.
 
 import { feedUrl } from './kleinanzeigen.js';
@@ -15,12 +17,13 @@ import { sendDayStats, showDayStats } from './daystats.js';
 const FEED_ITEMS_LIMIT = 8;
 
 export const COMMANDS = [
+  ...tradeCommands,
   { command: 'found', description: 'Давно висят: недельные и двухнедельные объявления' },
   { command: 'feeds', description: 'Ленты: последние объявления, вкл/выкл' },
   { command: 'mode', description: 'Режим: наблюдение или отправка' },
   { command: 'target', description: 'Цель: маржа к цене покупки, %' },
   { command: 'haggle', description: 'Максимальный запас торга, %' },
-  { command: 'minprofit', description: 'Минимальная маржа в € (off — выключить)' },
+  { command: 'minprofit', description: 'Минимальная прибыль, от 100 €' },
   { command: 'sell', description: 'Мои цены продажи в Украине (можно списком)' },
   { command: 'defect', description: 'Скидки за дефект, ₴' },
   { command: 'price', description: 'Фильтр цены' },
@@ -107,6 +110,7 @@ async function commandMode(env, text) {
   const arg = text.replace(/^\S+/, '').trim().toLowerCase();
   if (arg === 'send' || arg === 'watch') await saveMode(env, arg);
   const mode = await getMode(env);
+  if(strict(env))return sendText(env,mode==='send'?'📬 Отправка включена. Жёлтые карточки отдельно и без звука. /mode watch отключает отправку.':'👀 Наблюдение. Карточки и AI выключены. /mode send включает отправку.');
   await sendText(env, `${arg === mode ? '✅ ' : ''}${MODE_TEXT[mode]}\n\nПереключить: <code>/mode ${mode === 'send' ? 'watch' : 'send'}</code>`);
 }
 
@@ -153,6 +157,13 @@ async function sendOlxReport(env, arg, message) {
   const item = await env.DB.prepare('SELECT * FROM items WHERE id = ?').bind(itemId).first();
   if (!item) return sendText(env, 'Это объявление уже удалено из памяти бота (старше 30 дней).', reply);
   const [rate, ua] = await Promise.all([eurRate(env), getUaSettings(env)]);
+  let report;
+  if(strict(env)){
+    report=JSON.parse((await env.DB.prepare('SELECT report FROM inspections WHERE id=?').bind(item.id).first())?.report||'null');
+    if(!report)return sendText(env,'Для этой старой карточки нет диагностики. Маржу не считаю.',reply);
+    item.storage=report.item.storage;
+    item.strict=true;
+  }
   let data;
   try {
     data = await olxReport(env, item, rate);
@@ -160,6 +171,7 @@ async function sendOlxReport(env, arg, message) {
     console.error('olx failed', e);
     return sendText(env, `${olxHead(item)}\n⚠️ OLX не ответил (${escapeHtml(e.message)}). Повторно не спрашиваю — нажмите кнопку позже.`, reply);
   }
+  if(strict(env))return liveReport(env,report,data);
   return sendText(env, olxText(item, data, { rate, ua, defects: decodeDefects(codes) }), reply);
 }
 
@@ -253,6 +265,15 @@ function describeSelect(sel) {
 async function commandSelect(env, name, text) {
   const sel = await getSelect(env);
   const result = parseSelectArg(name, text);
+  if(strict(env)){
+    const msg=x=>'Минимум '+goalOf(x)+' €, дополнительно '+(x.resaleTarget||0)+'% от покупки. Торг до '+x.haggle+'%. /target 0 отключает процент, /minprofit 100 возвращает базовую цель.';
+    if(result.show)return sendText(env,msg(sel));
+    if(name==='target' && /^\/target\s+0$/.test(text))result.value=0;
+    else if(result.error)return sendText(env,escapeHtml(result.error));
+    if(name==='minprofit' && !(result.value>=100))return sendText(env,'Минимальная цель — 100 €.');
+    const config={...sel,[name==='target'?'resaleTarget':name]:result.value};
+    await saveSelect(env,config);return sendText(env,msg(config));
+  }
   if (result.error) return sendText(env, `⚠️ ${escapeHtml(result.error)}\n\n${describeSelect(sel)}`);
   if (result.show) return sendText(env, describeSelect(sel));
   const next = { ...sel, [name]: result.value };
@@ -312,6 +333,7 @@ export async function handleUpdate(env, update) {
     await call(env, 'answerCallbackQuery', { callback_query_id: q.id }, { withChat: false }).catch(() => {});
     const [kind, ...rest] = (q.data || '').split(':');
     const arg = rest.join(':');
+    if(strict(env) && ['refs','pics','again','track','buy','ask','fb','like','broken','pricey','fraud','sold','transit','listed'].includes(kind))return tradeCallback(env,kind,arg);
     if (kind === 'feeds') return feedsMenu(env);
     if (kind === 'feed') return feedCard(env, arg, q.message);
     if (kind === 'fmute') {
@@ -319,6 +341,7 @@ export async function handleUpdate(env, update) {
       return feedCard(env, arg, q.message);
     }
     if (kind === 'st') return showDayStats(env, arg, q.message);
+    if (kind === 'fd' && strict(env))return tradeCommand(env,'/review','/review');
     if (kind === 'fd') return showFound(env, decodeFilter(arg), q.message);
     if (kind === 'lt') return sendSellerMessage(env, arg);
     if (kind === 'olx') return sendOlxReport(env, arg, q.message);
@@ -327,6 +350,13 @@ export async function handleUpdate(env, update) {
 
   const text = (update.message?.text || '').trim();
   const cmd = text.toLowerCase().split(/[\s@]/)[0];
+  if(strict(env)){
+    if(update.message?.photo)return extraPhoto(env,update.message);
+    if(tradeCommands.some(c=>'/'+c.command===cmd))return tradeCommand(env,cmd,text);
+    if(['/found','/найдено','найдено'].includes(cmd))return sendText(env,'В режиме проверки фото старые расчёты скрыты. Кандидаты после проверки — /review.');
+    if(cmd==='/defect' || cmd==='/sell')return sendText(env,'Для продажи как есть использую рыночные аналоги с совпадающими дефектами. Старые настройки сохранены, ручные скидки не применяются.');
+    if(cmd==='/help'||cmd==='/start')return sendText(env,'📱 Прибыль от 100 € за 7–14 дней · самовывоз DE 0 €, UA 18 €. Цены предложений, срок ориентировочный.\n/review — сомнения и торг, /vision — лимит, /portfolio — сделки, /trip — расходы.\n/minprofit · /target · /haggle · /price · /feeds · /mode · /stats · /models.\nВ карточке выберите «Фото и замечания» для повторной диагностики.');
+  }
   if (['/feeds', '/cities', 'ленты'].includes(cmd)) return feedsMenu(env);
   if (['/found', '/найдено', 'найдено'].includes(cmd)) {
     const r = parseFoundArgs(text);
@@ -340,5 +370,5 @@ export async function handleUpdate(env, update) {
   if (['/models', 'модели'].includes(cmd)) return commandModels(env);
   if (['/target', '/haggle', '/minprofit'].includes(cmd)) return commandSelect(env, cmd.slice(1), text);
   if (['/stats', 'стат', '/стат'].includes(cmd)) return sendDayStats(env, text.replace(/^\S+/, ''));
-  if (text) return commandHelp(env);
+  if (text) return strict(env)?sendText(env,'Команды — /help'):commandHelp(env);
 }

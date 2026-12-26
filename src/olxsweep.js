@@ -1,3 +1,4 @@
+import { strict, writeSamples } from './resale.js';
 // Ночной обход OLX (решение владельца 27.11): в слотах 00:00–01:00 и 06:00–07:00 по Берлину каждый второй запуск
 // вместо ленты спрашивает OLX об одной паре модель+вариант — той, к которой дольше всего не обращались.
 // Результат — в таблице olx; днём runFeed читает его вместе с медианой (market.js, priceData).
@@ -68,7 +69,7 @@ export async function sweepOne(env, now = Date.now()) {
     .run();
   let data;
   try {
-    data = await olxMarket({ model, storage: storage === '*' ? null : storage }, await eurRate(env));
+    data = await olxMarket({ model, strict:strict(env), storage: storage === '*' ? null : storage }, await eurRate(env));
   } catch (e) {
     const error = String(e?.message || e).slice(0, 100);
     await env.DB.prepare('UPDATE olx SET error = ? WHERE model = ? AND storage = ?').bind(error, model, storage).run();
@@ -85,6 +86,7 @@ export async function sweepOne(env, now = Date.now()) {
       .bind(data.n, data.p25, data.median, now, error, model, storage)
       .run();
   }
+  if (!data.partial && data.samples?.length) await writeSamples(env.DB,data.samples).run();
   if (data.refused) return { model, storage, error };
   return { model, storage, n: data.n, p25: data.p25, median: data.median, partial: data.partial };
 }

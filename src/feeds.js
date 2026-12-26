@@ -1,3 +1,5 @@
+import { strict, sample, writeSamples, bid } from './resale.js';
+import { enqueue, screening } from './inspection.js';
 // Региональные ленты: 5 регионов × 4 группы = 20 лент Kleinanzeigen (частные продавцы, продажа, от 150 €, сначала новые).
 // Один запуск — одна страница одной ленты. Вместо таблиц seen у каждой ленты одна строка в `feeds`:
 // порог (floor) и последние ~40 номеров объявлений выше порога (recent).
@@ -338,6 +340,7 @@ export async function runFeed(env, feed) {
 
   const unseen = pickNew(state, nums);
   const writes = [];
+  const samples=[];
   const done = [];
   let sent = 0;
   let matched = 0;
@@ -351,9 +354,10 @@ export async function runFeed(env, feed) {
     const silent = isNight(now);
     const ctx = { priceFilter, sel, sellTable, uaSettings, rate, now };
     let pages = 0;
+    const limit=strict(env)?7:(send ? MAX_SEND_PER_RUN : MAX_WATCH_PER_RUN);
 
     // Полностью разбираем только новые объявления — это экономит большую часть процессорного времени.
-    for (const num of unseen.slice(0, send ? MAX_SEND_PER_RUN : MAX_WATCH_PER_RUN)) {
+    for (const num of unseen.slice(0,limit)) {
       let item = parseArticle(byNum.get(num));
       const rec = recognize(item.title, item.description);
       if (!rec) {
@@ -363,6 +367,27 @@ export async function runFeed(env, feed) {
       // Цены всех распознанных — в статистику рынка (даже если по фильтру цены не пришлём).
       const priceWrite = recordPrice(env, item, rec.model, rec.variant, now);
       if (priceWrite) writes.push(priceWrite);
+      if(strict(env)){
+        const text=item.title+'\n'+item.description;
+        const row=sample('DE',item.id,rec.model,rec.variant,text,item.price,item.url,now);
+        if(row) samples.push(row);
+        if(!priceRejectReason(item,rec.model,priceFilter,feed.group.key,sel.haggle)){
+          const {market,olx}=await priceData(env,rec.model,rec.variant);
+          const cap=priceCap(priceFilter,rec.model,feed.group.key);
+          const candidate=screening(item,rec,market,olx,ctx) && (cap==null || bid(item,sel,now)<=cap);
+          const cls=candidate?(send?'pending':'candidate'):'low';
+          const defects=defectsOf(text,batteryOf(text));
+          const warnings=scamAndDeal(item,market).warnings;
+          countItem(counts,{ev:{cls},warnings,defects,tags:tagsOf(item,rec)});
+          if(candidate && send)writes.push(enqueue(env.DB,item,rec,feed,now));
+          if(candidate)matched++;
+          writes.push(env.DB.prepare(`INSERT OR IGNORE INTO items(id,city,model,storage,price,negotiable,title,location,url,sent_at,class,next_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(item.id,feed.id,rec.model,rec.variant||null,item.price,item.negotiable?1:0,item.title.slice(0,200),item.location,item.url,now,cls,
+              !candidate && item.price>0 && market?.median>=item.price*.7+100 && !warnings.length && !defects.length ? now+7*86400000:null));
+        }
+        done.push(num);
+        continue;
+      }
       let a = await assess(env, feed, item, rec, ctx);
       if (!a) {
         done.push(num);
@@ -436,10 +461,11 @@ export async function runFeed(env, feed) {
     }
   }
 
+  if(samples.length)writes.push(writeSamples(env.DB,samples));
   const handled = new Set(done);
   const next = nextState(state, unseen.length, done, unseen.find((n) => !handled.has(n))); // unseen — по возрастанию
   // «Прислано» — число ✅ и 🤝; в режиме наблюдения — сколько прислали бы.
-  writes.push(saveState(env, next), statsUpsert(env, feed, now, { sent: matched, counts }));
+  writes.push(saveState(env, next), statsUpsert(env, feed, now, { sent: strict(env)?0:matched, counts }));
   await env.DB.batch(writes);
   return { feed: feed.id, page: state.page, items: articles.length, unseen: unseen.length, matched, sent, nextPage: next.page };
 }

@@ -58,6 +58,7 @@ export function parseAdPage(html) {
     title,
     description,
     photos,
+    sellerId: seller.match(/\/s-bestandsliste\.html\?userId=(\d+)/)?.[1] ?? null,
     sellerSince: since ? `${since[3]}-${since[2]}-${since[1]}` : null,
     sellerAds: ads ? Number(ads[1]) : null,
     reserved: RESERVED_RE.test(title),

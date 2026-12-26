@@ -1,3 +1,4 @@
+import {strict,goalOf} from './resale.js';
 // Этап 5: «давно висящие». Объявления, которые ленты уже видели, перепроверяются ночью на 7-й, 10-й и 14-й день
 // (одна страница объявления за запуск), в 21:00 уходит сообщение «🕰 Давно висят».
 //   кандидат   — items.next_at (ставит runFeed при записи, staleCandidateAt);
@@ -95,7 +96,7 @@ export function parseListing(html) {
  */
 export async function recheckOne(env, now = Date.now()) {
   const row = await env.DB.prepare(
-    `SELECT id, url, price, model, storage, sent_at, check_n, negotiable FROM items
+    `SELECT id, url, price, model, storage, sent_at, check_n, negotiable,city,title,location FROM items
      WHERE next_at IS NOT NULL AND next_at <= ? ORDER BY next_at LIMIT 1`,
   )
     .bind(now)
@@ -130,6 +131,20 @@ export async function recheckOne(env, now = Date.now()) {
   const price = listing.price;
   const days = Math.floor((now - row.sent_at) / DAY);
   const dropped = price != null && row.price != null && price < row.price;
+  if(strict(env)){
+    // При падении цены снова отправляем на полную диагностику, без старого вывода по медиане.
+    if(dropped && price>0 && Math.max(value||0,market?.median||0)>=price+goalOf(sel)){
+      const {recognize}=await import('./filters.js');
+      const rec=recognize(row.title);
+      if(rec && row.model===rec.model){
+        const item={...row,feed:row.city,category:rec.category,price,oldPrice:row.price,description:''};
+        await env.DB.prepare(`INSERT INTO inspections(id,data,due,updated) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+          data=excluded.data,due=excluded.due,updated=excluded.updated,attempts=0 WHERE due IS NULL AND last_price>?`).bind(row.id,JSON.stringify(item),now,now,price).run();
+      }
+    }
+    await update('cur_price=?, checked_at=?,check_n=?,gone=0,next_at=?,s_offer=NULL,s_pct=NULL',price,now,n,nextCheckAt(row.sent_at,n,now));
+    return {id:row.id,outcome:'live',price,dropped,match:false};
+  }
   const res = staleOffer({ price, median: value, days, dropped, fixed: listing.fixed }, sel);
   await update(
     'cur_price = ?, checked_at = ?, check_n = ?, gone = 0, next_at = ?, s_offer = ?, s_pct = ?',

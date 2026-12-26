@@ -1,3 +1,4 @@
+import { strict } from './resale.js';
 // Alert Bot: следит за новыми объявлениями на Kleinanzeigen (iPhone 11+, iPad, MacBook, Apple Watch, Samsung, Pixel)
 // в пяти регионах — Берлин, Гамбург, вся Mecklenburg-Vorpommern, Schleswig-Holstein, Brandenburg — и присылает их в Telegram.
 //
@@ -60,10 +61,10 @@ export default {
     const { hour, minute } = berlinParts(date);
     if (hour === DAILY_REPORT_HOUR && minute === 0) {
       await sendDailySummary(env).catch((e) => console.error('report failed', e));
-      await staleReport(env).catch((e) => console.error('stale report failed', e));
+      if(!strict(env))await staleReport(env).catch((e) => console.error('stale report failed', e));
     }
     const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Berlin', weekday: 'short' }).format(date);
-    if (weekday === 'Mon' && hour === 10 && minute === 0) await sellReminder(env).catch((e) => console.error('reminder failed', e));
+    if (!strict(env) && weekday === 'Mon' && hour === 10 && minute === 0) await sellReminder(env).catch((e) => console.error('reminder failed', e));
     // Раз в сутки ночью (Берлин): пересчёт медиан рынка, затем чистка старых записей.
     if (hour === NIGHT_HOUR && minute === 20) await recomputeMarket(env).catch((e) => console.error('market failed', e));
     if (hour === NIGHT_HOUR && minute === 30) {
@@ -97,14 +98,18 @@ export default {
     }
     const authorized = env.RUN_KEY && url.searchParams.get('key') === env.RUN_KEY;
     if (!authorized) return new Response('Alert Bot');
+    if(url.pathname==='/menu' && request.method==='POST'){
+      const menu=await call(env,'setMyCommands',{commands:COMMANDS.filter(c=>!strict(env)||!['defect','sell','found'].includes(c.command))},{withChat:false});
+      return Response.json({commands:menu.ok});
+    }
     if (url.pathname === '/setup') {
       const webhook = await call(
         env,
         'setWebhook',
-        { url: `${url.origin}/telegram`, secret_token: env.WEBHOOK_SECRET, allowed_updates: ['message', 'callback_query'], drop_pending_updates: true },
+        { url: `${url.origin}/telegram`, secret_token: env.WEBHOOK_SECRET, allowed_updates: ['message', 'callback_query'], drop_pending_updates: false },
         { withChat: false },
       );
-      const commands = await call(env, 'setMyCommands', { commands: COMMANDS }, { withChat: false });
+      const commands = await call(env, 'setMyCommands', { commands: COMMANDS.filter(c=>!strict(env)||!['defect','sell','found'].includes(c.command)) }, { withChat: false });
       return Response.json({ webhook: webhook.ok, commands: commands.ok });
     }
     if (url.pathname === '/run') {
@@ -113,6 +118,7 @@ export default {
         await sendDailySummary(env);
         return Response.json({ report: 'sent' });
       }
+      if(id==='stale' && strict(env))return Response.json({disabled:true});
       if (id === 'stale') return Response.json(await staleReport(env)); // отчёт «давно висят» сейчас
       if (id === 'recheck') return Response.json((await recheckOne(env)) ?? { queue: 'empty' }); // перепроверить одно объявление сейчас
       if (id === 'olx') return Response.json((await sweepOne(env)) ?? { queue: 'empty' }); // один ключ обхода OLX сейчас
