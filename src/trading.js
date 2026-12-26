@@ -1,9 +1,9 @@
+import { inspectionDrafts } from './messages.js';
 import { getMode, getSelect, saveSelect } from './settings.js';
 import { sendText, escapeHtml as esc } from './telegram.js';
 import { photoUrl } from './adpage.js';
-import { analyse, deliver, marketLines } from './inspection.js';
-import { DAY, quotes, names } from './resale.js';
-import { eurRate } from './market.js';
+import { analyse, deliver, marketLines, refreshReport } from './inspection.js';
+import { DAY, names } from './resale.js';
 
 export const tradeCommands = [
   ['review', 'Отдельные карточки на проверку'],
@@ -21,26 +21,6 @@ const buttons = (rows) => ({
 const num = (id) => id.replace(/^ka:/, '');
 const load = async (db, id) =>
   JSON.parse((await db.prepare('SELECT report FROM inspections WHERE id=?').bind(id).first())?.report || 'null');
-const ask = (report) => {
-  const { item, state, vision } = report;
-  const parts = state.faults.concat(vision.photos.flatMap((p) => p.issues.map((i) => i.part)));
-  const questions = ['Hallo! Ist das Gerät noch verfügbar?'];
-  if (!item.storage && item.category !== 'watch') questions.push('Wie viel Speicher hat es?');
-  if (parts.includes('back'))
-    questions.push('Ist das Rückglas beschädigt? Könnten Sie mir eine Nahaufnahme ohne Hülle schicken?');
-  if (parts.includes('display')) questions.push('Ist nur das Schutzglas oder auch das Display beschädigt?');
-  if (item.category === 'iphone' || item.category === 'ipad') questions.push('Funktioniert Face ID bzw. Touch ID?');
-  if (item.category === 'macbook')
-    questions.push('Sind alle Tasten und Anschlüsse in Ordnung? Gibt es eine Geräteverwaltung (MDM)?');
-  if (item.category === 'watch') questions.push('Kann die Uhr vor Ort entkoppelt werden?');
-  questions.push(
-    'Gibt es Reparaturen oder Mängel? Könnten Sie mir bitte Fotos von den Kanten und vom eingeschalteten Display schicken?',
-  );
-  const { offer, limit } = report.decision;
-  if (offer < item.price && limit != null && offer <= limit)
-    questions.push('Wären ' + offer + ' € bei Abholung für Sie in Ordnung?');
-  return questions.join('\n');
-};
 async function portfolio(env) {
   const db = env.DB;
   const rows = (await db.prepare('SELECT * FROM trades WHERE sold IS NULL ORDER BY bought DESC LIMIT 15').all()).results;
@@ -176,7 +156,7 @@ export async function digest(env, until, auto = true) {
         (i + page.length) +
         ' из ' +
         rows.length +
-        '\nНажмите для диагностики и расчёта. 🤝 — только после торга.',
+        '\nОткройте готовый расчёт и тексты продавцу. 🤝 — только после торга.',
       {
         disable_notification: true,
         ...buttons(
@@ -209,7 +189,28 @@ export async function tradeCallback(env, kind, id) {
   const r = await load(db, id);
   if (!r) return reply('Карточка недоступна или ещё обрабатывается.');
   if (kind === 'again') return deliver(env, r, true);
-  if (kind === 'ask') return reply('Черновик для продавца\n<pre>' + esc(ask(r)) + '</pre>');
+  if (kind === 'ask') {
+    const current = await refreshReport(env, r);
+    const f = current.forecast;
+    const { ask, negotiation } = inspectionDrafts(current, f);
+    const lines = ['<b>1. Уточнить состояние</b>', '<pre>' + esc(ask) + '</pre>'];
+    if (negotiation) {
+      lines.push(
+        '<b>2. Торг' + (f.offer ? ' · ' + f.offer + ' €' : ' · уточнить цену') + '</b>',
+        '<pre>' + esc(negotiation) + '</pre>',
+      );
+      if (!f.offer) lines.push('Нет подходящей суммы в пределах настроек торга и цели. Сначала уточните цену.');
+    } else
+      lines.push(
+        f.fixed
+          ? 'Указан Festpreis. Продавец исключил торг.'
+          : !f.allowHaggle
+            ? 'Торг отключён в /haggle.'
+            : 'Перед торгом проверьте модель и блокировки.',
+      );
+    lines.push('Проверьте факты перед отправкой. Бот продавцу не пишет.');
+    return reply(lines.join('\n'));
+  }
   if (kind === 'buy') return reply('Укажите фактическую цену, например <code>/buy ' + num(id) + ' ' + r.item.price + '</code>');
   if (kind === 'track') {
     const row = await db
@@ -236,7 +237,7 @@ export async function tradeCallback(env, kind, id) {
     await db.prepare('INSERT OR REPLACE INTO feedback VALUES(?,?,?)').bind(id, kind, Date.now()).run();
     return reply('Оценка записана.');
   }
-  if (kind === 'refs') return reply(refs(r.markets.DE));
+  if (kind === 'refs') return reply(refs((await refreshReport(env, r)).markets.DE));
   if (kind === 'pics') {
     const notes = r.vision.photos.map((p) => {
       const link = r.ad?.photos?.[p.n - 1];
@@ -273,14 +274,22 @@ function refs(q) {
     .join(' · ');
 }
 export async function liveReport(env, report, data) {
-  if (!report || !data.samples || data.partial) return sendText(env, 'Нет полной выборки для сравнения в том же состоянии.');
-  const now = Date.now();
-  const markets = await quotes(env.DB, report.item, report.state, await eurRate(env), now, data.samples);
+  if (!report) return sendText(env, 'Нет сохранённой диагностики.');
+  const refreshed = await refreshReport(env, report, data);
   return sendText(
     env,
-    [...marketLines({ ...report, markets }), refs(markets.UA), 'Цены предложений. Фактические сделки могут отличаться.'].join(
-      '\n',
-    ),
+    [
+      ...(data.partial
+        ? [
+            data.unavailable
+              ? 'OLX не ответил. Показываю сохранённые данные.'
+              : 'OLX ответил частично. Использую сохранённые ориентиры.',
+          ]
+        : []),
+      ...marketLines(refreshed),
+      refs(refreshed.markets.UA),
+      'Цены предложений. Фактические сделки могут отличаться.',
+    ].join('\n'),
   );
 }
 

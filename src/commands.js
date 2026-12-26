@@ -169,6 +169,7 @@ async function sendOlxReport(env, arg, message) {
     data = await olxReport(env, item, rate);
   } catch (e) {
     console.error('olx failed', e);
+    if (strict(env)) return liveReport(env,report,{partial:true,unavailable:true});
     return sendText(env, `${olxHead(item)}\n⚠️ OLX не ответил (${escapeHtml(e.message)}). Повторно не спрашиваю — нажмите кнопку позже.`, reply);
   }
   if(strict(env))return liveReport(env,report,data);
@@ -355,7 +356,7 @@ export async function handleUpdate(env, update) {
     if(tradeCommands.some(c=>'/'+c.command===cmd))return tradeCommand(env,cmd,text);
     if(['/found','/найдено','найдено'].includes(cmd))return sendText(env,'В режиме проверки фото старые расчёты скрыты. Кандидаты после проверки — /review.');
     if(cmd==='/defect' || cmd==='/sell')return sendText(env,'Для продажи как есть использую рыночные аналоги с совпадающими дефектами. Старые настройки сохранены, ручные скидки не применяются.');
-    if(cmd==='/help'||cmd==='/start')return sendText(env,'📱 Прибыль от 100 € за 7–14 дней · самовывоз DE 0 €, UA 18 €. Цены предложений, срок ориентировочный.\n/review — сомнения и торг, /vision — лимит, /portfolio — сделки, /trip — расходы.\n/minprofit · /target · /haggle · /price · /feeds · /mode · /stats · /models.\nВ карточке выберите «Фото и замечания» для повторной диагностики.');
+    if(cmd==='/help'||cmd==='/start')return sendText(env,'📱 Прибыль от 100 € за 7–14 дней · самовывоз DE 0 €, UA 18 €. Цены предложений, срок ориентировочный.\n/review — сомнения и торг, /vision — лимит, /portfolio — сделки, /trip — расходы.\n/minprofit · /target · /haggle · /price · /feeds · /mode · /stats · /models.\n«Продавцу и торг» — немецкие черновики. «Фото и замечания» — повторная диагностика.');
   }
   if (['/feeds', '/cities', 'ленты'].includes(cmd)) return feedsMenu(env);
   if (['/found', '/найдено', 'найдено'].includes(cmd)) {

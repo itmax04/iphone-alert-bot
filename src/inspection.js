@@ -1,18 +1,5 @@
-import {
-  profile,
-  quote,
-  quotes,
-  keyOf,
-  names,
-  variantOf,
-  thresholds,
-  decide,
-  bid,
-  goalOf,
-  sample,
-  writeSamples,
-  DAY,
-} from './resale.js';
+import { forecast } from './forecast.js';
+import { profile, quotes, keyOf, names, variantOf, decide, bid, goalOf, sample, writeSamples, DAY } from './resale.js';
 import { inspect, coverage } from './vision.js';
 import { getSelect, getPriceFilter, priceCap, getMode } from './settings.js';
 import { recognize, tagsOf } from './filters.js';
@@ -71,6 +58,17 @@ async function duplicate(db, item, ad, vision, now) {
     : 'фото уже встречалось в другом объявлении';
 }
 
+function classify(item, sel, cap, offer, markets, reasons) {
+  const goal = goalOf(sel);
+  const extra = sel.trip || 0;
+  const decision = decide({ price: item.price, cap, offer, goal, markets, reasons, percent: sel.resaleTarget || 0, extra });
+  const best = markets[decision.country];
+  if (!best) reasons.push('нет пяти сопоставимых предложений');
+  if (best?.wide) reasons.push('большой разброс цен');
+  if (best && !best.healthMatch) reasons.push('мало аналогов с такой батареей');
+  return decision;
+}
+
 export async function analyse(env, original, ad, now, previous = null, additional = null) {
   const item = ad ? withPage(original, ad) : { ...original };
   if (!(item.price > 0)) return null;
@@ -116,17 +114,11 @@ export async function analyse(env, original, ad, now, previous = null, additiona
   if (state.faults.includes('other')) reasons.push('не уточнён тип дефекта');
   if (!variantOf(item.model, item.storage)) reasons.push('не определена точная версия или память');
   const markets = await quotes(env.DB, item, state, rate, now);
-  const goal = goalOf(sel);
-  const extra = sel.trip || 0;
-  const decision = decide({ price: item.price, cap, offer, goal, markets, reasons, percent: sel.resaleTarget || 0, extra });
-  const best = markets[decision.country];
-  if (!best) reasons.push('нет пяти сопоставимых предложений');
-  if (best?.wide) reasons.push('большой разброс цен');
-  if (best && !best.healthMatch) reasons.push('мало аналогов с такой батареей');
+  const decision = classify(item, sel, cap, offer, markets, reasons);
   const updated = sample('DE', item.id, item.model, item.storage, text, item.price, item.url, now, state);
   if (updated && ad) await writeSamples(env.DB, [updated]).run();
   else if (ad) await env.DB.prepare("DELETE FROM samples WHERE country='DE' AND ad=?").bind(item.id).run();
-  return {
+  const report = {
     item,
     ad,
     vision,
@@ -139,38 +131,36 @@ export async function analyse(env, original, ad, now, previous = null, additiona
     reasons: [...new Set(reasons)],
     at: now,
   };
+  report.forecast = await forecast(env, report, now, null, { rate, sel, filter });
+  return report;
 }
 
 export function marketLines(report) {
-  const { item, markets, decision: d } = report;
+  const { decision: d, forecast: f } = report;
   const lines = [];
   for (const country of ['DE', 'UA']) {
-    const q = markets[country];
+    const q = f.markets[country];
     if (!q) {
-      lines.push(
-        flag[country] +
-          ' Нет оценки · для +' +
-          d.goal +
-          ' € нужна продажа от ' +
-          thresholds(item.price + d.extra, d.goal)[country] +
-          ' €',
-      );
+      lines.push(flag[country] + ' Нет рыночных данных по модели. Нужны аналоги.');
       continue;
     }
-    const profit = (v) => signed(v - d.extra - item.price);
     lines.push(
-      flag[country] + ' ' + (country === 'DE' ? 'Kleinanzeigen' : 'OLX') + ' · ' + q.n + ' аналогов · ' + stamp(q.latest),
-      (q.wide || !q.healthMatch ? 'Низкая точность · ' : '') +
-        'Продажа ≈ ' +
-        (q.net + q.fee) +
-        ' €' +
-        (country === 'UA' ? ' (ориентир ' + Math.floor(q.p25 * 0.95) + ' ₴)' : '') +
-        ' · расходы ' +
-        q.fee +
-        ' €',
-      '7 дней ' + profit(q.fast) + ' · 14 дней <b>' + profit(q.net) + '</b> · медиана ' + profit(q.optimistic),
+      flag[country] +
+        ' <b>' +
+        (country === 'DE' ? 'Германия' : 'Украина') +
+        ' ≈ ' +
+        q.gross +
+        ' €</b>' +
+        (q.uah ? ' · ' + q.uah + ' ₴' : '') +
+        ' за 14 дней',
+      'Быстро, 7 дней ≈ ' + q.fast + ' € · расходы ' + (q.fee + d.extra) + ' €',
+      q.unsafe
+        ? 'Только если модель верна, устройство включается и нет блокировок. До проверки не покупать.'
+        : 'Прибыль <b>' + signed(q.margin) + '</b> · ' + (q.limit ? 'покупка до ' + q.limit + ' €' : 'цель недостижима'),
+      esc(q.source) + (q.n ? ' · ' + q.n + ' цен' : '') + ' · точность ' + q.confidence,
     );
-    if (d.offer < item.price) lines.push('Если уступят до ' + d.offer + ' € → ' + signed(q.net - d.extra - d.offer));
+    if (q.notes.length) lines.push('Поправки ≈ ' + esc(q.notes.join(', ')));
+    if (!q.unsafe && f.offer) lines.push('При покупке за ' + f.offer + ' € → ' + signed(q.net - f.offer));
   }
   return lines;
 }
@@ -188,12 +178,26 @@ export function reportParts(report) {
         ? '🤝 Только после торга'
         : '🟡 На проверку';
   const lines = ['📍 ' + esc(item.location) + ' · цель ' + d.goal + ' €' + (d.extra ? ' · дорога −' + d.extra + ' €' : '')];
-  if (d.cls !== 'deal') lines.push('Предварительный расчёт. Условия покупки нужно проверить.');
+  lines.push(...marketLines(report));
   if (report.drop) lines.push('📉 Цена снизилась с ' + report.drop + ' € до ' + item.price + ' €');
-  if (reasons.length) lines.push('⚠️ ' + esc(reasons.join(' · ').slice(0, 480)));
+  if (reasons.length)
+    lines.push(
+      '⚠️ ' +
+        esc(
+          reasons
+            .map((r) => (r === 'нет пяти сопоставимых предложений' ? 'меньше 5 аналогов в том же состоянии' : r))
+            .join(' · ')
+            .slice(0, 480),
+        ),
+    );
   if (report.textFaults.length) lines.push('🔧 По описанию: ' + esc(report.textFaults.map((f) => names[f]).join(', ')));
   lines.push(
-    '📷 Проверено ' + v.photos.length + ' из ' + v.total + ' фото' + (state.health ? ' · АКБ ' + state.health + '%' : ''),
+    '📷 Проверено ' +
+      v.photos.length +
+      ' из ' +
+      v.total +
+      ' фото' +
+      (state.health ? ' · АКБ ' + state.health + '%' : ' · износ АКБ неизвестен'),
   );
   const notes = v.photos.flatMap((p) =>
     p.issues.map((i) => '№' + p.n + (i.certain ? ' · ' : ' · возможно, ') + names[i.part] + ' — ' + i.note),
@@ -202,13 +206,10 @@ export function reportParts(report) {
   if (cycles != null) lines.push('Циклы на фото: ' + cycles);
   if (notes.length) lines.push(esc(truncate(notes.join('\n'), 620)));
   else if (v.photos.length) lines.push('На проверенных фото явных дефектов не отмечено.');
-  lines.push('Функции, блокировки и оригинальность требуют личной проверки.', ...marketLines(report));
-  if (d.limit != null)
-    lines.push(
-      flag[d.country] + ' Расчётный потолок покупки ' + Math.max(0, d.limit) + ' €' + (good ? ' · ' + signed(d.marginEur) : ''),
-    );
-  else lines.push('Прибыль неизвестна. Сравнение только в том же состоянии.');
-  lines.push('Ориентиры по ценам объявлений. Торг покупателя 5%, быстро 10%. Срок не гарантирован.');
+  lines.push(
+    'Оценка по объявлениям с торгом 5% или 10% при быстрой продаже. Поправки условные. Подозрения не вычтены. Проверьте функции и блокировки.',
+  );
+  if (report.forecast.offer) lines.push('🤝 Предложить ' + report.forecast.offer + ' € · текст по кнопке «Продавцу и торг».');
   if (report.seller) lines.push(esc(report.seller));
   if (ad?.description) lines.push(...descriptionBlocks({ de: truncate(ad.description, 380), ru: v.summary }));
   return {
@@ -224,7 +225,7 @@ export function keyboard(item) {
   const btn = (text, key) => ({ text, callback_data: key + ':' + item.id });
   return {
     inline_keyboard: [
-      [{ text: '🔗 Открыть', url: item.url }, btn('✍️ Спросить продавца', 'ask')],
+      [{ text: '🔗 Открыть', url: item.url }, btn('✍️ Продавцу и торг', 'ask')],
       [btn('🇩🇪 Аналоги', 'refs'), btn('🇺🇦 OLX', 'olx')],
       [btn('📷 Фото и замечания', 'pics'), btn('📉 Следить', 'track')],
       [
@@ -240,9 +241,29 @@ export function keyboard(item) {
   };
 }
 
+// Старые сообщения в Telegram ссылаются на сохранённую диагностику. Обновляем
+// цены и настройки без загрузки фото, отправки и изменения записи в D1.
+export async function refreshReport(env, report, live = null) {
+  const { item, state } = report;
+  const [sel, filter, rate] = await Promise.all([getSelect(env), getPriceFilter(env), eurRate(env)]);
+  const now = Date.now();
+  const markets = await quotes(env.DB, item, state, rate, now, live?.partial ? null : live?.samples);
+  const reasons = report.reasons.filter(
+    (r) => !['нет пяти сопоставимых предложений', 'большой разброс цен', 'мало аналогов с такой батареей'].includes(r),
+  );
+  const cap = priceCap(filter, item.model, item.feed.split('-')[0]);
+  const decision = classify(item, sel, cap, bid(item, sel, now), markets, reasons);
+  if (now - report.at > DAY) reasons.push('цена покупки и наличие требуют повторной проверки');
+  if (['deal', 'haggle'].includes(decision.cls) && (decision.cls !== report.decision.cls || reasons.length))
+    decision.cls = 'review';
+  const current = { ...report, markets, decision, reasons };
+  current.forecast = await forecast(env, current, now, live, { rate, sel, filter });
+  return current;
+}
+
 export async function deliver(env, report, manual = false) {
   const { item, ad, decision: d } = report;
-  const parts = reportParts(report);
+  const parts = reportParts(manual || !report.forecast ? await refreshReport(env, report) : report);
   const silent = manual || d.cls !== 'deal' || quiet(Date.now());
   const res = await sendCard(env, { parts, photos: ad?.photos || [], caption: item.model, markup: keyboard(item), silent });
   return res?.result?.message_id ?? null;

@@ -84,3 +84,61 @@ export function sellerMessages(item, cityName, { remote = false, facts = null } 
     fromCard,
   };
 }
+
+// Для диагностированных карточек. Никакого свободного текста продавца или модели
+// в черновиках, только каталог и проверяемые признаки. Отправляет сам владелец.
+const partsDe = {
+  back: 'der Rückseite', display: 'dem Display', face: 'der Gesichtserkennung bzw. dem Fingerabdrucksensor',
+  battery: 'dem Akku', camera: 'der Kamera', buttons: 'den Tasten', frame: 'dem Rahmen',
+  scratches: 'der Oberfläche', keyboard: 'der Tastatur', hinges: 'dem Scharnier', port: 'dem Anschluss',
+  water: 'einem möglichen Flüssigkeitsschaden', other: 'dem Zustand',
+};
+
+export function inspectionDrafts(report, forecast) {
+  const { item, vision, state, textFaults } = report;
+  const device = phoneName(item);
+  const hello = 'Hallo! Ist das Gerät (' + device + ') noch verfügbar?';
+  const questions = [hello];
+  if (!item.storage && item.category !== 'watch') questions.push('Wie viel Speicher hat das Gerät?');
+  if (state.blocked) questions.push('Lässt sich das Gerät einschalten, zurücksetzen und ohne fremdes Konto aktivieren?');
+  if (item.category === 'iphone' || item.category === 'ipad') questions.push('Funktioniert Face ID bzw. Touch ID?');
+  if (item.category === 'macbook') questions.push('Funktionieren Tastatur und Anschlüsse? Gibt es eine Geräteverwaltung (MDM)?');
+  if (item.category === 'watch') questions.push('Kann die Uhr vor Ort entkoppelt werden?');
+  const reasons = [];
+  const health = state.health;
+  const cycles = vision.photos.find(p => p.cycles != null)?.cycles;
+  if (health && !report.reasons.some(r => r.includes('ёмкость аккумулятора расходится'))) {
+    const capacity = health + ' % maximale Akkukapazität' + (cycles != null ? ' und ' + cycles + ' Ladezyklen' : '');
+    questions.push('Stimmen die Angaben zum Akku (' + capacity + ')?');
+    if (health < 90) reasons.push('Bei ' + health + ' % Akkukapazität würde ich etwas für einen späteren Akkutausch einplanen.');
+  } else questions.push('Könnten Sie mir bitte den Akkuzustand zeigen?');
+  const seen = new Set();
+  for (const p of vision.photos) {
+    if (p.n > (report.ad?.photos?.length ?? vision.total)) continue;
+    for (const issue of p.issues) {
+      if (seen.has(issue.part) || seen.size >= 2) continue;
+      seen.add(issue.part);
+      const marks = (issue.part === 'frame' || issue.part === 'scratches') && /царап|пот[её]рт/i.test(issue.note);
+      const concern = marks ? 'Sind das auf Foto ' + p.n + ' Kratzer oder nur Spiegelungen?'
+        : 'Könnten Sie bitte die Stelle auf Foto ' + p.n + ' genauer zeigen? Ich habe eine Frage zu ' + partsDe[issue.part] + '.';
+      questions.push(concern);
+      reasons.push(marks ? 'Auf Foto ' + p.n + ' meine ich Gebrauchsspuren zu sehen. Falls es Kratzer sind, würde ich das beim Preis berücksichtigen.'
+        : 'Bei Foto ' + p.n + ' habe ich noch eine Frage zu ' + partsDe[issue.part] + ' und würde dafür etwas Spielraum einplanen.');
+    }
+  }
+  const described = textFaults.filter(k => !seen.has(k) && (k !== 'battery' || !health)).slice(0,2);
+  for (const k of described) {
+    questions.push('Könnten Sie mir bitte mehr zu ' + partsDe[k] + ' sagen?');
+    reasons.push('Wegen der Angaben zu ' + partsDe[k] + ' würde ich etwas Spielraum für mögliche Folgekosten einplanen.');
+  }
+  questions.push('Wurde etwas repariert oder ausgetauscht? Wäre ein Funktionstest bei Abholung möglich?');
+  const close = 'Vielen Dank und viele Grüße\n' + SIGNATURE;
+  const ask = [...questions, close].join('\n');
+  if (!forecast.allowHaggle || forecast.fixed || state.blocked || Object.values(forecast.markets).some(q=>q.unsafe))
+    return { ask, negotiation:null };
+  if (!reasons.length) reasons.push('Bei einer persönlichen Abholung hätten Sie keinen Aufwand mit Verpackung und Versand.');
+  const request = forecast.offer
+    ? 'Wären ' + forecast.offer + ' € bei Abholung nach einem kurzen Funktionstest für Sie in Ordnung?'
+    : 'Welcher Preis wäre für Sie bei persönlicher Abholung und einem kurzen Funktionstest möglich?';
+  return { ask, negotiation:['Hallo! Ich interessiere mich für das Gerät ('+device+').',...reasons.slice(0,3),request,close].join('\n') };
+}
