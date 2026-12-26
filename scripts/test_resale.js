@@ -192,6 +192,21 @@ globalThis.fetch = async (url, options) => {
 assert.equal((await batch(gallery[0])).photos.length, 1);
 assert.equal((await batch(upload)).photos.length, 1);
 assert.equal(requested.length, 3);
+// Реальные похожие фото Gemma сводила в одну запись даже при явном указании количества.
+for (const count of [1, 2, 3]) {
+  const AI = {
+    async run(_, { response_format: format }) {
+      assert.equal(format.type, 'json_schema');
+      const { photos } = format.json_schema.properties;
+      assert.equal(photos.minItems, count);
+      assert.equal(photos.maxItems, count);
+      return { response: { ...vision, photos: vision.photos.slice(0, count) } };
+    },
+  };
+  const data = { sources: gallery.slice(0, count), model, text: '' };
+  assert.equal((await visionBatch({ ...env, AI }, data)).photos.length, count);
+  if (count > 1) await assert.rejects(visionBatch({ ...env, AI: fakeAI }, data), /format/);
+}
 let redirects = 0;
 globalThis.fetch = async () => {
   redirects++;
