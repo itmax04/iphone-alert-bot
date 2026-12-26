@@ -78,15 +78,32 @@ export function withPage(item, ad) {
 
 const deDate = (iso) => iso.split('-').reverse().join('.');
 
-/** { line, warning: string|null, likelyScam } по «Aktiv seit» и «N Anzeigen online». */
+// Вес сортирует только устройства одного класса состояния. Отметки не отменяют риск.
 export function sellerCheck(ad, price, market, now = Date.now()) {
   const since = ad.sellerSince;
-  if (!since) return { line: '👤 дата регистрации продавца не найдена — проверьте профиль', warning: null, likelyScam: false };
-  const line = `👤 продавец на Kleinanzeigen с ${deDate(since)}${ad.sellerAds != null ? ` · объявлений: ${ad.sellerAds}` : ''}`;
-  const fresh = now - Date.parse(`${since}T00:00:00Z`) < NEW_ACCOUNT_DAYS * DAY;
+  const registered = Date.parse(since + 'T00:00:00Z');
+  const valid = Number.isFinite(registered) && new Date(registered).toISOString().slice(0, 10) === since && registered <= now + DAY;
+  const age = valid ? Math.max(0, Math.floor((now - registered) / DAY)) : null;
+  const fresh = age != null && age < NEW_ACCOUNT_DAYS;
+  const rating = ad.sellerRating;
+  const poor = rating === 'NA JA';
+  const history = age >= 365 ? 2 : age >= 90 ? 1 : 0;
+  const feedback = rating === 'TOP' ? 6 : rating === 'OK' ? 3 : 0;
+  const degree = ['', '', 'очень ', 'особенно '];
+  const marks = [ad.friendly && degree[ad.friendly] + 'дружелюбный', ad.reliable && degree[ad.reliable] + 'надёжный'].filter(Boolean);
+  const weight = fresh || poor ? -1 : history + feedback + ((ad.friendly || 0) + (ad.reliable || 0)) / 3;
+  const profile = valid
+    ? '👤 продавец на Kleinanzeigen с ' + deDate(since) + ' (' + (age >= 365 ? Math.floor(age / 365) + ' г.' : age + ' дн.') + ')'
+    : '👤 дата регистрации продавца не найдена — проверьте профиль';
+  const stats = ad.sellerAds != null ? ' · объявлений: ' + ad.sellerAds : '';
+  const reviews = rating ? 'оценка пользователей ' + rating : 'оценка не видна';
+  const warnings = [];
+  if (fresh) warnings.push('новый аккаунт продавца — создан ' + deDate(since));
+  if (poor) warnings.push('низкая оценка продавца (NA JA)');
   return {
-    line,
-    warning: fresh ? `новый аккаунт продавца — создан ${deDate(since)}` : null,
+    line: profile + stats + '\n' + [reviews, ...marks].join(' · '),
+    warning: warnings.join(' · ') || null,
+    weight,
     likelyScam: Boolean(fresh && market && price != null && price < market.median * 0.5),
   };
 }

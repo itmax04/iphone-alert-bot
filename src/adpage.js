@@ -2,7 +2,12 @@
 // Только indexOf и короткие срезы — на бесплатном тарифе 10 мс CPU.
 import { parseListing } from './stale.js';
 
-const SINCE_RE = /Aktiv seit (\d{2})\.(\d{2})\.(\d{4})/;
+const DIV_RE = /<\/?div\b[^>]*>/gi;
+const SINCE_RE = /<span(?: class="userprofile-vip-details-text")?>\s*Aktiv seit (\d{2})\.(\d{2})\.(\d{4})\s*<\/span>/;
+const BADGE_RE = /<span\s+class="userbadge userbadges-profile-(rating|friendliness|reliability)"[^>]*>([\s\S]*?)<\/span>/g;
+const FRIENDLY = ['freundlich', 'sehr freundlich', 'besonders freundlich'];
+const RELIABLE = ['zuverlässig', 'sehr zuverlässig', 'besonders zuverlässig'];
+const RATING_RE = /^(TOP|OK|NA JA) Zufriedenheit$/i;
 const PHOTO_RE = /data-imgsrc="(https:\/\/img\.kleinanzeigen\.de\/[^"?]+)/g;
 const ADS_RE = /(\d+)\s+Anzeigen? online/;
 // Пометка в начале заголовка. Не подтверждено, что это системный статус, а не текст продавца.
@@ -24,6 +29,19 @@ function inner(html, marker, close) {
   const from = html.indexOf('>', at) + 1;
   const to = html.indexOf(close, from);
   return to === -1 ? '' : html.slice(from, to);
+}
+
+// Не захватываем соседние профили. Внутри viewad-contact есть вложенные div.
+function sellerBlock(html) {
+  const at = html.indexOf('id="viewad-contact" ');
+  if (at < 0) return '';
+  const part = html.slice(at, at + 8000);
+  let depth = 1;
+  for (const tag of part.matchAll(DIV_RE)) {
+    depth += tag[0][1] === '/' ? -1 : 1;
+    if (!depth) return part.slice(0, tag.index);
+  }
+  return '';
 }
 
 /** Фото большого размера: $_59 — до 960 px по длинной стороне, $_57 — до 1600 px. */
@@ -48,8 +66,18 @@ export function parseAdPage(html) {
   const photos = [...new Set(Array.from(gallery.matchAll(PHOTO_RE), (m) => m[1]))];
 
   // Блок продавца ищем по точному id: так «Aktiv seit» из текста описания не подменит дату профиля.
-  const sellerAt = html.indexOf('id="viewad-contact" ');
-  const seller = sellerAt === -1 ? '' : html.slice(sellerAt, sellerAt + 8000);
+  const seller = sellerBlock(html);
+  // Только системные отметки из блока профиля, никогда не текст продавца или его имя.
+  const start = seller.indexOf('class="profile-userbadges"');
+  const end = start < 0 ? -1 : seller.indexOf('</div>', start);
+  const badges = end < 0 ? '' : seller.slice(start, end);
+  let sellerRating = null, friendly = 0, reliable = 0;
+  for (const [, kind, markup] of badges.matchAll(BADGE_RE)) {
+    const label = decode(markup.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (kind === 'rating') sellerRating = label.match(RATING_RE)?.[1].toUpperCase() ?? null;
+    if (kind === 'friendliness') friendly = FRIENDLY.indexOf(label.toLowerCase()) + 1;
+    if (kind === 'reliability') reliable = RELIABLE.indexOf(label.toLowerCase()) + 1;
+  }
   const since = seller.match(SINCE_RE);
   const ads = seller.match(ADS_RE);
 
@@ -58,6 +86,7 @@ export function parseAdPage(html) {
     title,
     description,
     photos,
+    sellerRating, friendly, reliable,
     sellerId: seller.match(/\/s-bestandsliste\.html\?userId=(\d+)/)?.[1] ?? null,
     sellerSince: since ? `${since[3]}-${since[2]}-${since[1]}` : null,
     sellerAds: ads ? Number(ads[1]) : null,

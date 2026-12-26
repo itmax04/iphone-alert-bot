@@ -1,3 +1,4 @@
+import { conditionRank, reportRank, priorityLabel } from './priority.js';
 import { forecast } from './forecast.js';
 import { profile, quotes, keyOf, names, variantOf, decide, bid, goalOf, sample, writeSamples, DAY } from './resale.js';
 import { inspect, coverage } from './vision.js';
@@ -27,9 +28,11 @@ export function screening(item, rec, market, olx, ctx) {
     : 0;
   return Math.max(market?.median || 0, ua) >= bid(item, sel, now) + goalOf(sel);
 }
-export function enqueue(db, item, rec, feed, now) {
+export function enqueue(db, item, rec, feed, now, condition, sel, warnings) {
+  const discounted = bid(item, sel, now) < item.price || item.oldPrice > item.price;
   const data = {
     ...item,
+    queueRank: warnings.length ? 5 : conditionRank(condition, item, discounted),
     model: rec.model,
     storage: rec.variant ?? null,
     category: rec.category,
@@ -124,6 +127,7 @@ export async function analyse(env, original, ad, now, previous = null, additiona
     vision,
     repeat,
     seller: seller?.line,
+    sellerWeight: seller?.weight ?? 0,
     textFaults,
     state,
     markets,
@@ -132,6 +136,7 @@ export async function analyse(env, original, ad, now, previous = null, additiona
     at: now,
   };
   report.forecast = await forecast(env, report, now, null, { rate, sel, filter });
+  report.conditionRank = reportRank(report);
   return report;
 }
 
@@ -178,6 +183,8 @@ export function reportParts(report) {
         ? '🤝 Только после торга'
         : '🟡 На проверку';
   const lines = ['📍 ' + esc(item.location) + ' · цель ' + d.goal + ' €' + (d.extra ? ' · дорога −' + d.extra + ' €' : '')];
+  const rank = reportRank(report);
+  if (rank <= 3) lines.push(priorityLabel(rank, state.health) + 'приоритет по состоянию');
   lines.push(...marketLines(report));
   if (report.drop) lines.push('📉 Цена снизилась с ' + report.drop + ' € до ' + item.price + ' €');
   if (reasons.length)
@@ -273,13 +280,19 @@ export async function deliver(env, report, manual = false) {
 export async function processOne(env, now = Date.now()) {
   if ((await getMode(env)) !== 'send') return;
   const db = env.DB;
+  // Четыре из пяти минут начинаем с приоритетных, в пятую — с остальных.
+  // Только готовые задачи по inspect_queue. Пустая группа не задерживает обработку.
+  const otherFirst = Math.floor(now / 60000) % 5 === 4;
   const job = await db
     .prepare(
       `UPDATE inspections SET due=?,attempts=attempts+1
-    WHERE id=(SELECT id FROM inspections WHERE due IS NOT NULL AND due<=? ORDER BY due LIMIT 1)
+    WHERE id=(SELECT id FROM inspections WHERE due IS NOT NULL AND due<=?
+      ORDER BY CASE WHEN (COALESCE(json_extract(report,'$.conditionRank'),json_extract(data,'$.queueRank'),4)>3)=?
+        THEN 1 ELSE 2 END, track IS NULL,
+        COALESCE(json_extract(report,'$.conditionRank'),json_extract(data,'$.queueRank'),4), due, id LIMIT 1)
     RETURNING *`,
     )
-    .bind(now + 5 * 60000, now)
+    .bind(now + 5 * 60000, now, Number(otherFirst))
     .first();
   if (!job) return;
   const original = JSON.parse(job.data);

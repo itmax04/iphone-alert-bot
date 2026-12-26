@@ -81,6 +81,16 @@ check('аккаунт 10 дней — предупреждение', [Boolean(wh
 check('аккаунт 10 дней и цена < 50 % медианы — вероятно обман', who(iso(10), 299).likelyScam, true);
 check('старый аккаунт и дешёвая цена — без пометки аккаунта', [who(iso(400), 200).warning, who(iso(400), 200).likelyScam], [null, false]);
 check('аккаунт 31 день — не новый', who(iso(31)).warning, null);
+const seller = (days, rating, badges = {}) =>
+  sellerCheck({ sellerSince: days == null ? null : iso(days), sellerRating: rating, ...badges }, 500, market, NOW);
+const both = { friendly: 2, reliable: 3 };
+check('усиленные отметки в карточке', seller(800, 'TOP', both).line.includes('очень дружелюбный · особенно надёжный'), true);
+check('старый TOP с двумя отметками выше остальных', seller(800, 'TOP', both).weight > seller(800, 'TOP').weight, true);
+check('дата учитывается при равной оценке', seller(800, 'OK').weight > seller(90, 'OK').weight, true);
+check('низкий рейтинг без даты — предупреждение', Boolean(seller(null, 'NA JA', both).warning), true);
+check('новый TOP остаётся риском', seller(5, 'TOP', both).weight < 0, true);
+check('рейтинг не виден — не обвиняем', [seller(800, null).warning, seller(800, null).line.includes('оценка не видна')], [null, true]);
+check('оценка и отметки в карточке', ['TOP', 'дружелюбный', 'надёжный'].every(x => seller(800, 'TOP', both).line.includes(x)), true);
 check('даты нет — просим проверить', [who(null).warning, who(null).line.includes('не найдена')], [null, true]);
 
 // --- Перевод ---

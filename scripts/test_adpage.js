@@ -58,4 +58,22 @@ assert.equal(parseAdPage(page({ desc: 'Aktiv seit 01.01.2001', seller: 'Privater
 assert.equal(parseAdPage(page({ title: 'Reserviert • iPhone 13' })).reserved, true);
 assert.deepEqual(parseAdPage(page({ photos: [] })).photos, []);
 assert.equal(parseAdPage('<html>категория</html>'), null);
+const impostor = page().replace('itemprop="seller">', 'itemprop="seller"><a>Aktiv seit 01.01.2001</a>');
+assert.equal(parseAdPage(impostor).sellerSince, '2026-11-05');
+const badges = (rating) => `<div class="profile-userbadges">
+<span class="userbadge userbadges-profile-rating"><a class="userbadge-tag"><i></i> ${rating}&nbsp;Zufriedenheit</a></span>
+<span class="userbadge userbadges-profile-friendliness"><a class="userbadge-tag"><i></i> Freundlich</a></span>
+<span class="userbadge userbadges-profile-reliability"><a class="userbadge-tag">Zuverl&#228;ssig</a></span></div>`;
+for (const rating of ['TOP', 'OK', 'NA JA']) {
+  const a = parseAdPage(page({ seller: badges(rating) + 'Aktiv seit 01.02.2011' }));
+  assert.deepEqual([a.sellerRating, a.friendly, a.reliable], [rating, 1, 1]);
+}
+const neighbor = parseAdPage(page({ seller: 'Privater Nutzer' }) + badges('NA JA') + '<span>Aktiv seit 01.01.2001</span>');
+assert.deepEqual([neighbor.sellerRating, neighbor.friendly, neighbor.reliable, neighbor.sellerSince], [null, 0, 0, null]);
+const high = badges('TOP').replace('Freundlich', 'Sehr freundlich').replace('Zuverl&#228;ssig', 'Besonders zuverlässig');
+const highAd = parseAdPage(page({ seller: high }));
+assert.deepEqual([highAd.friendly, highAd.reliable], [2, 3]);
+const fake = parseAdPage(page({ desc: badges('TOP'), seller: 'TOP Zufriedenheit, Zuverlässig, Freundlich' }));
+assert.deepEqual([fake.sellerRating, fake.friendly, fake.reliable], [null, 0, 0]);
+assert.equal(parseAdPage(page({seller: badges('unknown')})).sellerRating, null);
 console.log('test_adpage: ALL PASS');

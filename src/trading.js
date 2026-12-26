@@ -4,6 +4,7 @@ import { sendText, escapeHtml as esc } from './telegram.js';
 import { photoUrl } from './adpage.js';
 import { analyse, deliver, marketLines, refreshReport } from './inspection.js';
 import { DAY, names } from './resale.js';
+import { mixByCondition, priorityLabel, reportRank } from './priority.js';
 
 export const tradeCommands = [
   ['review', 'Отдельные карточки на проверку'],
@@ -134,15 +135,22 @@ export async function tradeCommand(env, cmd, text) {
 }
 export async function digest(env, until, auto = true) {
   if (auto && (await getMode(env)) !== 'send') return;
-  const rows = (
+  const candidates = (
     await env.DB.prepare(
-      `SELECT i.id,i.model,i.storage,COALESCE(i.cur_price,i.price) price,i.class,i.sent_at FROM items i
+      `SELECT i.id,i.model,i.storage,COALESCE(i.cur_price,i.price) price,i.class,i.sent_at,
+    json_extract(x.report,'$.state.health') health, json_extract(x.report,'$.conditionRank') rank,
+    json_extract(x.report,'$.sellerWeight') sellerWeight,
+    CASE WHEN json_extract(x.report,'$.conditionRank') IS NULL THEN x.report END legacy FROM items i
     JOIN inspections x ON x.id=i.id WHERE i.sent_at>=? AND i.sent_at<? AND i.class IN ('review','negotiation')
-    AND x.report IS NOT NULL AND x.sent IS NULL ORDER BY i.sent_at DESC LIMIT 60`,
+    AND x.report IS NOT NULL AND x.sent IS NULL ORDER BY i.sent_at DESC`,
     )
       .bind(until - (auto ? 3600000 : DAY), until)
       .all()
   ).results;
+  for (const row of candidates) {
+    if (row.rank == null) row.rank = reportRank(JSON.parse(row.legacy));
+  }
+  const rows = mixByCondition(candidates).slice(0, 60);
   if (!rows.length) return auto ? undefined : sendText(env, 'За сутки нет кандидатов на проверку.');
   for (let i = 0; i < rows.length; i += 15) {
     const page = rows.slice(i, i + 15);
@@ -156,13 +164,13 @@ export async function digest(env, until, auto = true) {
         (i + page.length) +
         ' из ' +
         rows.length +
-        '\nОткройте готовый расчёт и тексты продавцу. 🤝 — только после торга.',
+        '\n⭐ — приоритет по состоянию, прибыль проверьте в карточке. 🤝 — только после торга.',
       {
         disable_notification: true,
         ...buttons(
           page.map((r) => [
             [
-              (r.class === 'negotiation' ? '🤝 ' : '') + [r.model, r.storage, r.price + ' €'].filter(Boolean).join(' · '),
+              priorityLabel(r.rank, r.health) + (r.class === 'negotiation' ? '🤝 ' : '') + [r.model, r.storage, r.price + ' €'].filter(Boolean).join(' · '),
               'again:' + r.id,
             ],
           ]),

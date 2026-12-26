@@ -1,4 +1,4 @@
-import { strict, sample, writeSamples, bid } from './resale.js';
+import { strict, sample, writeSamples, bid, profile } from './resale.js';
 import { enqueue, screening } from './inspection.js';
 // Региональные ленты: 5 регионов × 4 группы = 20 лент Kleinanzeigen (частные продавцы, продажа, от 150 €, сначала новые).
 // Один запуск — одна страница одной ленты. Вместо таблиц seen у каждой ленты одна строка в `feeds`:
@@ -369,7 +369,8 @@ export async function runFeed(env, feed) {
       if (priceWrite) writes.push(priceWrite);
       if(strict(env)){
         const text=item.title+'\n'+item.description;
-        const row=sample('DE',item.id,rec.model,rec.variant,text,item.price,item.url,now);
+        const condition=profile(text);
+        const row=sample('DE',item.id,rec.model,rec.variant,text,item.price,item.url,now,condition);
         if(row) samples.push(row);
         if(!priceRejectReason(item,rec.model,priceFilter,feed.group.key,sel.haggle)){
           const {market,olx}=await priceData(env,rec.model,rec.variant);
@@ -379,7 +380,7 @@ export async function runFeed(env, feed) {
           const defects=defectsOf(text,batteryOf(text));
           const warnings=scamAndDeal(item,market).warnings;
           countItem(counts,{ev:{cls},warnings,defects,tags:tagsOf(item,rec)});
-          if(candidate && send)writes.push(enqueue(env.DB,item,rec,feed,now));
+          if(candidate && send)writes.push(enqueue(env.DB,item,rec,feed,now,condition,sel,warnings));
           if(candidate)matched++;
           writes.push(env.DB.prepare(`INSERT OR IGNORE INTO items(id,city,model,storage,price,negotiable,title,location,url,sent_at,class,next_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).bind(item.id,feed.id,rec.model,rec.variant||null,item.price,item.negotiable?1:0,item.title.slice(0,200),item.location,item.url,now,cls,
