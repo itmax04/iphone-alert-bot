@@ -60,7 +60,7 @@ export function parseVision(raw, count) {
 }
 
 async function bytes(url) {
-  const r = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(8000) });
+  const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
   if (
     !r.ok ||
     Number(r.headers.get('content-length')) > MAX_BYTES ||
@@ -76,14 +76,16 @@ async function getImage(env, source) {
   if (typeof source === 'string' && /^https:\/\/img\.kleinanzeigen\.de\/[\w./%-]+$/.test(source)) return bytes(photoUrl(source));
   if (!source?.file_id || source.file_size > MAX_BYTES) throw Error('source');
   // Telegram URL содержит токен. Никогда не передаём этот URL модели и не логируем ошибки HTTP.
-  const file = await fetch('https://api.telegram.org/bot' + env.TELEGRAM_TOKEN + '/getFile', {
+  const response = await fetch('https://api.telegram.org/bot' + env.TELEGRAM_TOKEN + '/getFile', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ file_id: source.file_id }),
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(7000),
-  }).then((r) => r.json());
-  const path = file.result?.file_path;
+  });
+  if (!response.ok) throw Error('file');
+  const file = await response.json();
+  const path = file.ok && file.result?.file_path;
   if (!/^photos\/[\w.-]+\.jpe?g$/i.test(path)) throw Error('file');
   return bytes('https://api.telegram.org/file/bot' + env.TELEGRAM_TOKEN + '/' + path);
 }

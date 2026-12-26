@@ -174,3 +174,30 @@ assert.equal(profile('Крышка разбита. Ещё дефект.').key, '
 assert.equal(decide({ ...input, markets: { DE: q, UA: { ...q, net: 420, country: 'UA', wide: true } } }).country, 'DE');
 await dispatch('/найдено');
 assert.match(messages.at(-1).text, /review/);
+
+// workerd не реализует redirect: 'error'. Не идём за редиректом ни для фото, ни для Telegram getFile.
+const { visionBatch } = await import('../src/vision.js');
+const fakeAI = { run: async () => ({ response: { ...vision, photos: vision.photos.slice(0, 1) } }) };
+const batch = (source) => visionBatch({ ...env, AI: fakeAI }, { sources: [source], model, text: '' });
+const upload = { file_id: 'test', file_size: 3 };
+const file = { ok: true, result: { file_path: 'photos/test.jpg' } };
+const requested = [];
+globalThis.fetch = async (url, options) => {
+  assert.equal(options.redirect, 'manual');
+  requested.push(url);
+  return url.endsWith('/getFile')
+    ? Response.json(file)
+    : new Response(new Uint8Array([255, 216, 255]), { headers: { 'Content-Type': 'image/jpeg' } });
+};
+assert.equal((await batch(gallery[0])).photos.length, 1);
+assert.equal((await batch(upload)).photos.length, 1);
+assert.equal(requested.length, 3);
+let redirects = 0;
+globalThis.fetch = async () => {
+  redirects++;
+  return Response.json(file, { status: 302, headers: { Location: 'https://example.org/ignored' } });
+};
+await assert.rejects(batch(gallery[0]), /photo/);
+await assert.rejects(batch(upload), /file/);
+assert.equal(redirects, 2);
+console.log('PASS Workers photo fetch and redirect rejection');
