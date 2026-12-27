@@ -93,6 +93,30 @@ await reconcileWebhook(backup, 12 * 60000);
 assert.deepEqual(changes, [base.WEBHOOK_SECRET, primary.WEBHOOK_SECRET]);
 assert.equal(url, origin);
 assert.equal((await Promise.all([claim(primary, 14), claim(backup, 15), claim(primary, 14)])).filter(Boolean).length, 1);
+// Старый setWebhook может завершиться уже после восстановления. Первичный
+// обработчик исправляет адрес на следующей минуте без сброса обновлений.
+const normalFetch = globalThis.fetch;
+const delayed = Promise.withResolvers();
+const entered = Promise.withResolvers();
+globalThis.fetch = async (uri, init) => {
+  if (uri.endsWith('/setWebhook')) {
+    entered.resolve();
+    await delayed.promise;
+  }
+  return normalFetch(uri, init);
+};
+assert.deepEqual(await claim(backup, 16), tick(15));
+const lateHook = reconcileWebhook(backup, 15 * 60000);
+await entered.promise;
+assert.deepEqual(await claim(primary, 16), tick(16));
+await reconcileWebhook(primary, 16 * 60000);
+delayed.resolve();
+await lateHook;
+assert.notEqual(url, origin);
+globalThis.fetch = normalFetch;
+assert.deepEqual(await claim(primary, 17), tick(17));
+await reconcileWebhook(primary, 17 * 60000);
+assert.equal(url, origin);
 // Одна команда с тем же update_id пришла по двум адресам.
 const update = (env) => app.fetch(new Request(url, { method: 'POST',
   headers: { 'X-Telegram-Bot-Api-Secret-Token': env.WEBHOOK_SECRET },
@@ -109,10 +133,10 @@ assert.equal(pair[0].results[0].a, 5);
 assert.equal(pair[1].results[0].b, 2);
 assert.equal(queries, prev + 1);
 broken = true;
-await assert.rejects(claim(backup, 17), /429/);
+await assert.rejects(claim(backup, 19), /429/);
 assert.equal(sent, 1);
 broken = false;
-assert.deepEqual(await claim(primary, 16), tick(16));
+assert.deepEqual(await claim(primary, 18), tick(18));
 const batch = { sources:['https://img.kleinanzeigen.de/public'], model:'phone', text:'' };
 await routedBatch({ ...backup, inspectBatch:async()=>({photos:[]}) },batch);
 assert.equal(sql.prepare('SELECT calls FROM free_usage WHERE day=?').get(utcDay()+':ai1').calls,1);
