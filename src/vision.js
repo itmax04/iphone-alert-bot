@@ -181,7 +181,7 @@ export async function routedBatch(env, { sources, model, text }) {
     if (!(await reserve(env, 1, now, slot))) continue;
     if (utcDay() !== day) throw Error('day changed');
     const result = slot
-      ? await remoteBatch(env['VISION_BACKUP_' + slot], data)
+      ? await remoteBatch(env['VISION_BACKUP_' + slot], data, now)
       : await (env.inspectBatch || ((batch) => visionBatch(env, batch)))({ ...data, day });
     if (!result.limited) return result;
     await markLimited(env.DB, day, slot);

@@ -77,6 +77,11 @@ const clock = Date.now;
 try {
   Date.now = () => Date.parse(today + 'T00:00:00Z') + 86400000;
   fail = [];
+  // Запрос подписывается после полуночи, а резерв получен за 1 мс до неё.
+  const previousDay = Date.now() - 1;
+  const beforeMidnight = calls.length;
+  await assert.rejects(remoteBatch(config(1), data, previousDay), /backup/);
+  assert.equal(calls.length, beforeMidnight);
   assert.equal((await test()).photos.length, 1);
   assert.equal(calls.at(-1), 0);
 } finally { Date.now = clock; }

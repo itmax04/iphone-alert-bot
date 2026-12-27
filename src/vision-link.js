@@ -16,11 +16,11 @@ export async function open(key, message) {
   if (!(await crypto.subtle.verify('HMAC', await keyFor(key), signature, encoder.encode(body)))) throw Error('signature');
   return JSON.parse(body);
 }
-export async function remoteBatch(config, data) {
+export async function remoteBatch(config, data, reservedAt = Date.now()) {
   const { key, url } = JSON.parse(config);
   if (!/^https:\/\/iphone-alert-vision\.[a-z0-9-]+\.workers\.dev\/v1$/.test(url)) throw Error('url');
   const nonce = crypto.randomUUID();
-  const body = await seal(key, { nonce, at: Date.now(), data });
+  const body = await seal(key, { nonce, at: reservedAt, data });
   const res = await fetch(url, { method: 'POST', body, redirect: 'manual', signal: AbortSignal.timeout(43000) });
   if (res.status !== 200) throw Error('backup');
   const reply = await open(key, await res.text());
