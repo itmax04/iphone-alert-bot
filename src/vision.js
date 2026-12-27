@@ -175,9 +175,11 @@ async function infer(env, { model, text, day }, images) {
 export async function routedBatch(env, { sources, model, text }) {
   if (env.VISION_PLAN !== 'workers-free' || !env.AI) return null;
   const data = { sources, model, text: text.slice(0, 1500) };
-  const now = Date.now();
-  const day = utcDay(now);
+  const day = utcDay();
   for (const slot of sources.every(publicPhoto) ? slots(env) : [0]) {
+    // После долгого 3036 отсчитываем срок подписи от нового резерва.
+    const now = Date.now();
+    if (utcDay(now) !== day) throw Error('day changed');
     if (!(await reserve(env, 1, now, slot))) continue;
     if (utcDay() !== day) throw Error('day changed');
     const result = slot

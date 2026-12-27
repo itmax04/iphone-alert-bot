@@ -85,6 +85,16 @@ try {
   assert.equal((await test()).photos.length, 1);
   assert.equal(calls.at(-1), 0);
 } finally { Date.now = clock; }
+// Два долгих отказа 3036. У каждого резерва свои 15 секунд на доставку запроса.
+reset();
+try {
+  let time = Date.parse(today + 'T11:00:00Z');
+  Date.now = () => time;
+  const slowLimit = { get internalCode() { time += 16000; return 3036; } };
+  fail = [slowLimit, slowLimit];
+  assert.equal((await test()).photos.length, 1);
+  assert.deepEqual(calls, [0, 1, 2]);
+} finally { Date.now = clock; }
 for (const error of [Error('429'), { code: 3040 }, Error('timeout'), Error('text 3036: other'), Error('5035: paid')]) {
   reset();
   fail[0] = error;
