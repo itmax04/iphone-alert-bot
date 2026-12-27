@@ -28,7 +28,7 @@ console.log('PASS resale');
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { writeSamples, sample, quotes } from '../src/resale.js';
-import { alertTerms, processOne, queueTrack } from '../src/inspection.js';
+import { alertTerms, processOne, queueTrack, reportParts } from '../src/inspection.js';
 import { reserve, parseVision } from '../src/vision.js';
 import { runFeed, FEEDS } from '../src/feeds.js';
 import { saveMode } from '../src/settings.js';
@@ -127,7 +127,7 @@ const start = Date.now() + 100;
 assert.equal(await processOne(env, start), 'deal');
 assert.equal(await processOne(env, start), undefined);
 assert.equal(messages.length, 1);
-assert.match(messages[0].rich_message.html, /Проходит|Отличная/);
+assert.match(messages[0].rich_message.html, /🟢 Низкий риск/);
 assert.match(messages[0].rich_message.html, /Прогноз \+\d+ €/);
 const saved = (id) => JSON.parse(sql.prepare('SELECT report FROM inspections WHERE id=?').get(id).report);
 const deal = saved('ka:10001');
@@ -137,12 +137,23 @@ assert.deepEqual(alertTerms(atGoal), { country: 'DE', price: boundaryPrice, prof
 for (const patch of [
   { item: { ...atGoal.item, price: boundaryPrice + 1 } },
   { decision: { ...deal.decision, goal: 120 } },
-  { reasons: ['новый аккаунт продавца'] },
-  { sellerWeight: -1 },
-  { markets: { DE: { ...deal.markets.DE, n: 4 } } },
-  { vision: { ...deal.vision, error: 'quota' } },
+  { state: { ...deal.state, blocked: true } },
+  { forecast: { markets: { DE: { net: 380, limit: 280, unsafe: true } } } },
+  { forecast: { markets: { DE: { net: 380, limit: 279 } } } },
   { forecast: { ...deal.forecast, markets: {} } },
 ]) assert.equal(alertTerms({ ...atGoal, ...patch }), null);
+const risky = { ...atGoal, decision: { ...deal.decision, cls: 'review' }, reasons: ['только отправка почтой'], sellerWeight: -1 };
+assert.deepEqual(alertTerms(risky), { country: 'DE', price: boundaryPrice, profit: 100 });
+assert.match(reportParts(risky).alert, /🔴/);
+assert.match(reportParts({ ...risky, reasons: ['низкая оценка продавца (NA JA)'] }).alert, /🟠/);
+assert.match(reportParts({ ...atGoal, repeat: 'те же фото у другого продавца' }).alert, /🔴/);
+const fallback = { ...atGoal, markets: {}, decision: { ...deal.decision, cls: 'low' },
+  forecast: { markets: { UA: { ...deal.forecast.markets.DE, net: 379, limit: 279 },
+    DE: { ...deal.forecast.markets.DE, source: 'медиана DE', confidence: 'низкая' } } } };
+assert.equal(alertTerms(fallback).profit, 100);
+assert.match(reportParts(fallback).alert, /🟡/);
+assert.match(reportParts(fallback).body.join(' '), /[Пп]редварительн/);
+assert.equal(alertTerms({ ...fallback, item: { ...atGoal.item, price: 281 } }), null);
 // На украинском рынке вычет уже есть в котировке. Дорогу учитываем один раз.
 const ua = quote(rows.map(r => ({ ...r, price: r.price * 50 })), 'UA', rate, null, now);
 assert.equal(ua.net, 362);
@@ -184,8 +195,12 @@ assert.equal(await reserve(env, 1), false);
 page = article(10002) + page;
 await runFeed(env, feed);
 assert.equal(await processOne(env, Date.now() + 200), 'review');
-assert.equal(messages.length, before, 'no automatic alert without AI verification');
-assert.equal(sql.prepare("SELECT sent FROM inspections WHERE id='ka:10002'").get().sent, null);
+assert.equal(messages.length, before + 1, 'quota exhaustion marks the risk without dropping the alert');
+assert.match(messages.at(-1).rich_message.html, /🟠.*бесплатный лимит/s);
+assert.match(messages.at(-1).rich_message.html, /0 из 3/);
+assert.equal(messages.at(-1).disable_notification, true);
+assert.equal(sql.prepare("SELECT sent FROM inspections WHERE id='ka:10002'").get().sent, messages.length);
+assert.equal(sql.prepare('SELECT sum(deals) n FROM stats').get().n, 3);
 assert.equal(await processOne(env, Date.now() + 400), undefined);
 assert.doesNotMatch(readFileSync(new URL('../src/worker.js', import.meta.url), 'utf8'), /\bdigest\(/);
 const { digest } = await import('../src/trading.js');
@@ -235,6 +250,27 @@ current = 420;
 const beforeDrop = messages.length;
 assert.equal(await processOne(env, Date.now() + 600), 'low');
 assert.equal(messages.length, beforeDrop);
+// Риск и класс диагностики не подменяют цену для уведомления и статистики.
+const damage = { part: 'camera', certain: false, note: 'пятно <слева> & блик' };
+env.inspectBatch = async () => ({ ...parseVision({ response: { ...vision, conflict: true,
+  photos: vision.photos.map((p,i) => i === 1 ? { ...p, issues: [damage] } : p) } }, 3), digests: [] });
+current = '300 € VB';
+page = article(10005) + page;
+await runFeed(env, feed);
+const beforeRisk = messages.length;
+assert.equal(await processOne(env, Date.now() + 800), 'review');
+assert.equal(messages.length, beforeRisk + 1);
+const riskyCard = messages.at(-1);
+assert.match(riskyCard.rich_message.html, /🟡.*после торга.*Прогноз \+100 €.*за 270 €/s);
+assert.match(riskyCard.rich_message.html, /Фото №2.*камера.*пятно &lt;слева&gt; &amp; блик/s);
+assert.match(riskyCard.rich_message.html, /противоречие/);
+assert.equal(riskyCard.disable_notification, true);
+assert.equal(sql.prepare('SELECT sum(haggles) n FROM stats').get().n, 2);
+assert.equal(sql.prepare('SELECT sum(sent-deals-haggles) n FROM stats').get().n, 0);
+assert.equal(saved('ka:10005').forecast.offer, 270);
+assert.deepEqual(alertTerms(saved('ka:10005')), { country:'DE', price:270, profit:100 });
+await click('ask:ka:10005');
+assert.match(messages.at(-1).text, /270 €/);
 await saveMode(env, 'watch');
 console.log('PASS D1, full feed, AI, price drop, OLX, limits, Telegram, sales');
 await dispatch('/haggle abc');

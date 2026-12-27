@@ -1,4 +1,5 @@
-import { MIN_OFFERS } from './scenarios.js';
+import { alertTerms, alignOffer, riskLevel, riskLabel } from './alerts.js';
+export { alertTerms } from './alerts.js';
 import { conditionRank, reportRank, priorityLabel } from './priority.js';
 import { forecast } from './forecast.js';
 import { profile, quotes, keyOf, names, variantOf, decide, bid, goalOf, sample, writeSamples, DAY } from './resale.js';
@@ -142,11 +143,6 @@ export async function analyse(env, original, ad, now, previous = null, additiona
   return report;
 }
 
-// В карточке и немецком черновике используем цену расчёта с учётом допустимого торга.
-function alignOffer({ decision, forecast }) {
-  if (decision.cls === 'haggle' && forecast.offer && forecast.offer <= decision.offer) forecast.offer = decision.offer;
-}
-
 export function marketLines(report) {
   const { decision: d, forecast: f } = report;
   const lines = [];
@@ -177,50 +173,25 @@ export function marketLines(report) {
   return lines;
 }
 
-// Только цены сопоставимых устройств. Запасные оценки в карточке не дают права на рассылку.
-const noBargain = /\b(?:preis\s+(?:ist\s+)?(?:fix|fest)|kein(?:e[ns]?)?\s+(?:vb|(?:preis)?verhandlung\w*|preisnachlass|handeln)|nicht\s+verhandelbar|nur\s+fp|fp)\b/i;
-export function alertTerms(report) {
-  const { decision: d, item, forecast: f, reasons, vision, markets } = report;
-  if (d.cls !== 'deal' && d.cls !== 'haggle') return null;
-  if (reasons.length || report.sellerWeight < 0 || report.repeat || report.state.blocked || report.ad?.reserved) return null;
-  if (vision.error || vision.conflict || !vision.total || vision.photos.length !== vision.total) return null;
-  const market = markets[d.country];
-  const shown = f?.markets?.[d.country];
-  if (!market?.healthMatch || market.wide || !(market.n >= MIN_OFFERS) || !shown || shown.unsafe) return null;
-  const haggle = d.cls === 'haggle';
-  const price = haggle ? d.offer : item.price;
-  if (haggle) {
-    if (!f.allowHaggle || f.fixed || f.offer !== price || price >= item.price) return null;
-    if (noBargain.test([item.title, report.ad?.title, item.description].join(' '))) return null;
-  }
-  if (!(price > 0 && price <= d.limit && price <= shown.limit)) return null;
-  const profit = Math.floor(market.net - d.extra - price);
-  if (!Number.isFinite(profit) || !(profit >= Math.max(100, d.goal)) || shown.net !== market.net - d.extra) return null;
-  return { country: d.country, profit, price };
-}
-
 export function reportParts(report) {
   const { item, ad, vision: v, decision: d, state, reasons } = report;
   const terms = alertTerms(report);
-  const good = d.cls === 'deal';
-  const status = good
-    ? d.marginEur >= 150
-      ? '💎 Отличная сделка'
-      : '🟢 Проходит по цене'
-    : d.cls === 'low'
-      ? '🔴 Ниже цели'
-      : d.cls === 'haggle'
-        ? '🤝 Только после торга'
-        : '🟡 На проверку';
+  const risk = riskLevel(report, terms);
+  const haggle = terms && terms.price < item.price;
+  const status = terms
+    ? riskLabel(risk) + (haggle ? ' · 🤝 Только после торга' : ' · По текущей цене') + (risk ? ' · Нужна проверка' : '')
+    : 'На проверку · ' + (d.cls === 'low' ? 'ниже цели' : 'нет подходящего расчёта');
   const lines = ['📍 ' + esc(item.location) + ' · цель ' + d.goal + ' €' + (d.extra ? ' · дорога −' + d.extra + ' €' : '')];
   if (terms) {
-    const mark = terms.profit >= 150 && d.cls === 'haggle' ? '💎 ' : '';
+    const mark = terms.profit >= 150 && !risk ? '💎 ' : '';
+    const q = report.forecast.markets[terms.country];
     lines.unshift(mark + flag[terms.country] + ' <b>Прогноз +' + terms.profit + ' €</b> при покупке за ' + terms.price + ' €' +
-      (d.cls === 'haggle' ? ' · только если продавец согласится' : ''));
+      (haggle ? ' · только если продавец согласится' : ''));
+    if (q.confidence === 'низкая') lines.push('Предварительный расчёт · ' + esc(q.source) + '. Проверьте цену продажи.');
+    if (risk >= 2) lines.push('Сначала проверьте устройство и продавца лично. Не вносите предоплату.');
   }
   const rank = reportRank(report);
-  if (rank <= 3) lines.push(priorityLabel(rank, state.health) + 'приоритет по состоянию');
-  lines.push(...marketLines(report));
+  if (!risk && rank <= 3) lines.push(priorityLabel(rank, state.health) + 'приоритет по состоянию');
   if (report.drop) lines.push('📉 Цена снизилась с ' + report.drop + ' € до ' + item.price + ' €');
   if (reasons.length)
     lines.push(
@@ -234,7 +205,7 @@ export function reportParts(report) {
     );
   if (report.textFaults.length) lines.push('🔧 По описанию: ' + esc(report.textFaults.map((f) => names[f]).join(', ')));
   lines.push(
-    '📷 Проверено ' +
+    '📷 ИИ проверил ' +
       v.photos.length +
       ' из ' +
       v.total +
@@ -242,12 +213,17 @@ export function reportParts(report) {
       (state.health ? ' · АКБ ' + state.health + '%' : ' · износ АКБ неизвестен'),
   );
   const notes = v.photos.flatMap((p) =>
-    p.issues.map((i) => '№' + p.n + (i.certain ? ' · ' : ' · возможно, ') + names[i.part] + ' — ' + i.note),
+    p.issues.map((i) => 'Фото №' + p.n + (i.certain ? ' · ИИ отметил: ' : ' · возможно, ') + names[i.part] + ' — ' + i.note),
   );
   const cycles = v.photos.find((p) => p.cycles != null)?.cycles;
   if (cycles != null) lines.push('Циклы на фото: ' + cycles);
-  if (notes.length) lines.push(esc(truncate(notes.join('\n'), 620)));
-  else if (v.photos.length) lines.push('На проверенных фото явных дефектов не отмечено.');
+  if (notes.length) {
+    const text = notes.join('\n');
+    lines.push(esc(truncate(text, 620)));
+    if (text.length > 620) lines.push('Все пометки доступны по кнопке «Фото и замечания».');
+  } else if (v.photos.length && !v.conflict) lines.push('На проверенных фото ИИ не отметил явных дефектов.');
+  if (v.error || v.photos.length !== v.total) lines.push('Проверка ИИ неполная. Проверьте остальные снимки вручную.');
+  lines.push(...marketLines(report));
   lines.push(
     'Оценка по объявлениям с торгом 5% или 10% при быстрой продаже. Поправки условные. Подозрения не вычтены. Проверьте функции и блокировки.',
   );
@@ -305,9 +281,11 @@ export async function refreshReport(env, report, live = null) {
 }
 
 export async function deliver(env, report, manual = false) {
-  const { item, ad, decision: d } = report;
-  const parts = reportParts(manual || !report.forecast ? await refreshReport(env, report) : report);
-  const silent = manual || d.cls !== 'deal' || quiet(Date.now());
+  const { item, ad } = report;
+  const current = manual || !report.forecast ? await refreshReport(env, report) : report;
+  const parts = reportParts(current);
+  const terms = alertTerms(current);
+  const silent = manual || !terms || terms.price < item.price || riskLevel(current, terms) > 0 || quiet(Date.now());
   const res = await sendCard(env, { parts, photos: ad?.photos || [], fallback: item.image, caption: item.model, markup: keyboard(item), silent });
   return res?.result?.message_id ?? null;
 }
@@ -359,11 +337,17 @@ export async function processOne(env, now = Date.now()) {
   const nextTrack = job.track ? now + 6 * 3600000 : null;
   let sent = null;
   // Тот же порог действует и для отслеживаемого снижения цены.
-  if (alertTerms(report) && (await getMode(env)) === 'send') {
+  const terms = alertTerms(report);
+  const haggle = terms && terms.price < item.price;
+  if (terms && (await getMode(env)) === 'send') {
     if (job.track) report.drop = job.last_price;
     sent = await deliver(env, report);
+    if (sent) report.alert = { ...terms, risk: riskLevel(report, terms), at: now };
   }
-  const stats = d.cls === 'haggle' ? 'haggles' : 'deals';
+  const stats = haggle ? 'haggles' : 'deals';
+  // Диагностика остаётся в decision. В items и stats записываем условия карточки.
+  const cls = !terms ? (d.cls === 'low' ? 'low' : 'review')
+    : haggle ? 'negotiation' : riskLevel(report, terms) ? 'review' : 'deal';
   const writes = [
     db
       .prepare(
@@ -375,20 +359,20 @@ export async function processOne(env, now = Date.now()) {
         `UPDATE items SET class=?,msg_id=COALESCE(?,msg_id),storage=?,battery=?,cur_price=?,s_offer=?,m_eur=?,m_pct=?,sent_at=? WHERE id=?`,
       )
       .bind(
-        d.cls === 'haggle' ? 'negotiation' : d.cls,
+        cls,
         sent,
         item.storage ?? null,
         report.state.health,
         item.price,
-        d.cls === 'haggle' ? d.offer : null,
-        d.marginEur,
-        d.marginPct,
+        haggle ? terms.price : null,
+        terms?.profit ?? d.marginEur,
+        terms ? Math.floor(1000 * terms.profit / terms.price) / 10 : d.marginPct,
         now,
         job.id,
       ),
   ];
   // В stats.sent учитываются только выгодные варианты, включая сделки после торга.
-  if (sent && (d.cls === 'deal' || d.cls === 'haggle'))
+  if (sent)
     writes.push(
       db
         .prepare(

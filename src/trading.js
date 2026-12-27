@@ -95,7 +95,7 @@ export async function tradeCommand(env, cmd, text) {
         calls +
         '/216 пакетов за сутки UTC. В очереди ' +
         n +
-        '. При сбое или исчерпании лимита — только на проверку.',
+        '. При сбое или исчерпании лимита прогноз от 100 € приходит с пометкой о неполной проверке.',
     );
   }
   if (cmd === '/trip') {
@@ -114,7 +114,8 @@ export async function tradeCommand(env, cmd, text) {
     const report = valid ? await load(db, id) : null;
     if (!report) return reply('Укажите номер из карточки и цену в евро, например <code>/buy 123 270</code>.');
     const i = report.item;
-    const forecast = report.decision.marginEur == null ? null : report.decision.marginEur + i.price - price;
+    const forecast = report.alert ? report.alert.profit + report.alert.price - price
+      : report.decision.marginEur == null ? null : report.decision.marginEur + i.price - price;
     await db
       .prepare("INSERT OR IGNORE INTO trades(id,model,variant,city,bought,cost,forecast,stage) VALUES(?,?,?,?,?,?,?,'bought')")
       .bind(id, i.model, i.storage ?? null, i.location || '', Date.now(), price, forecast)

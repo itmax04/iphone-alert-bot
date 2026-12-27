@@ -1,4 +1,4 @@
-// Оценки для карточки. Не участвуют в классификации или отправке выгодных сделок.
+// Оценки для карточки и порога рассылки. Риск оценивается отдельно.
 import { eurRate, getSellTable, priceData } from './market.js';
 import { getSelect, getPriceFilter, priceCap } from './settings.js';
 import { DAY, names, variantOf } from './resale.js';
