@@ -1,0 +1,23 @@
+name = "iphone-alert-standby"
+main = "src/worker.js"
+compatibility_date = "2026-09-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+HA_ROLE = "standby"
+D1_ACCOUNT = "aa0c779d1a76b4e6e3b384430e90b881"
+D1_ID = "63e4fbb5-5150-4a92-b557-3d9efab58656"
+RESALE = "strict"
+VISION_PLAN = "workers-free"
+
+[triggers]
+crons = ["* * * * *", "1-59/2 * * * *"]
+
+[ai]
+binding = "AI"
+
+[observability]
+enabled = false
+
+# D1_TOKEN, HA_KEY, WEBHOOK_SECRET, HA_CHECK только через Wrangler secrets.

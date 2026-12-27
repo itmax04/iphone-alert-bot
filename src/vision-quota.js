@@ -2,7 +2,7 @@
 // начинаются с даты UTC, поэтому их удаляет прежняя ночная чистка.
 export const utcDay = (time = Date.now()) => new Date(time).toISOString().slice(0, 10);
 const usageKey = (day, slot) => slot ? day + ':ai' + slot : day;
-export const slots = (env) => [0, 1, 2].filter((slot) => !slot || env['VISION_BACKUP_' + slot]);
+export const slots = (env) => [0, 1, 2].filter((slot) => !slot || (slot === 1 && env.HA_ROLE === 'standby') || env['VISION_BACKUP_' + slot]);
 
 export async function reserve(env, count, now = Date.now(), slot = 0) {
   if (env.VISION_PLAN !== 'workers-free' || !env.AI || !Number.isInteger(count) || count < 1 || count > 8) return false;

@@ -176,13 +176,15 @@ export async function routedBatch(env, { sources, model, text }) {
   if (env.VISION_PLAN !== 'workers-free' || !env.AI) return null;
   const data = { sources, model, text: text.slice(0, 1500) };
   const day = utcDay();
-  for (const slot of sources.every(publicPhoto) ? slots(env) : [0]) {
+  const local = env.HA_ROLE === 'standby' ? 1 : 0;
+  const order = sources.every(publicPhoto) ? slots(env).filter((slot) => slot >= local) : [local];
+  for (const slot of order) {
     // После долгого 3036 отсчитываем срок подписи от нового резерва.
     const now = Date.now();
     if (utcDay(now) !== day) throw Error('day changed');
     if (!(await reserve(env, 1, now, slot))) continue;
     if (utcDay() !== day) throw Error('day changed');
-    const result = slot
+    const result = slot !== local
       ? await remoteBatch(env['VISION_BACKUP_' + slot], data, now)
       : await (env.inspectBatch || ((batch) => visionBatch(env, batch)))({ ...data, day });
     if (!result.limited) return result;

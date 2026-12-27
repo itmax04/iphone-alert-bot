@@ -1,3 +1,4 @@
+import { claimUpdate } from './standby.js';
 import { strict } from './resale.js';
 // Alert Bot: следит за новыми объявлениями на Kleinanzeigen (iPhone 11+, iPad, MacBook, Apple Watch, Samsung, Pixel)
 // в пяти регионах — Берлин, Гамбург, вся Mecklenburg-Vorpommern, Schleswig-Holstein, Brandenburg — и присылает их в Telegram.
@@ -89,8 +90,15 @@ export default {
       if (!env.WEBHOOK_SECRET || request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== env.WEBHOOK_SECRET) {
         return new Response('forbidden', { status: 403 });
       }
+      const update = await request.json();
+      if (env.HA_ROLE) {
+        const chat = update.message?.chat?.id ?? update.callback_query?.message?.chat?.id;
+        if (String(chat) !== String(env.TELEGRAM_CHAT_ID)) return new Response('ok');
+        // Ошибку D1 до захвата возвращаем Telegram для последующего повтора.
+        if (!(await claimUpdate(env.DB, update.update_id))) return new Response('ok');
+      }
       try {
-        await handleUpdate(env, await request.json());
+        await handleUpdate(env, update);
       } catch (e) {
         console.error('telegram update failed', e);
       }
