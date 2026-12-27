@@ -97,7 +97,7 @@ globalThis.fetch = async (url, init) => {
         gallery.map((p) => '<img data-imgsrc="' + p + '">').join('') +
         '<h1 id="viewad-title">iPhone 14 Pro 256 GB</h1><p id="viewad-price">' +
         current +
-        ' €</p><p id="viewad-description-text">Gebraucht.</p></div>',
+        (typeof current === 'string' ? '' : ' €') + '</p><p id="viewad-description-text">Gebraucht.</p></div>',
     );
   if (url.startsWith('https://www.kleinanzeigen.de/')) return new Response(page);
   throw Error('unexpected request');
@@ -156,15 +156,44 @@ assert.equal(await reserve(env, 1), false);
 page = article(10002) + page;
 await runFeed(env, feed);
 assert.equal(await processOne(env, Date.now() + 200), 'review');
-assert.equal(messages.length, before);
+assert.equal(messages.length, before + 1, 'review must be sent automatically');
+const reviewCard = messages.at(-1);
+assert.match(reviewCard.rich_message.html, /На проверку/);
+assert.match(reviewCard.rich_message.html, /<tg-collage>/);
+assert.match(reviewCard.rich_message.html, /бесплатный лимит/);
+assert.ok(reviewCard.reply_markup.inline_keyboard.flat().some(b => b.callback_data === 'ask:ka:10002'));
+assert.equal(reviewCard.disable_notification, true);
+assert.equal(sql.prepare("SELECT sent FROM inspections WHERE id='ka:10002'").get().sent, messages.length);
+assert.equal(await processOne(env, Date.now() + 400), undefined);
+assert.equal(messages.length, before + 1);
+assert.doesNotMatch(readFileSync(new URL('../src/worker.js', import.meta.url), 'utf8'), /\bdigest\(/);
 const { digest } = await import('../src/trading.js');
 await digest(env, Date.now() + 1000);
+assert.match(messages.at(-1).text, /за сутки/);
 assert.equal(messages.at(-1).disable_notification, true);
 assert.match(messages.at(-1).text, /На проверку/);
 await click('again:ka:10002');
 assert.match(messages.at(-1).rich_message.html, /бесплатный лимит/);
+// Два новых кандидата: режим watch должен оставить задачу в очереди, send — прислать ровно одну карточку.
+sql.exec('DELETE FROM free_usage; DELETE FROM photo_matches;');
+env.inspectBatch = async () => ({ ...parseVision({ response: vision }, 3), digests: [] });
+for (const [n, price, cls, label] of [[10003, '285 € VB', 'haggle', /после торга/], [10004, 430, 'low', /Ниже цели|условия торга/]]) {
+  page = article(n) + page;
+  current = price;
+  assert.equal((await runFeed(env, feed)).matched, 1);
+  const count = messages.length;
+  const tick = Date.now() + 500;
+  await saveMode(env, 'watch');
+  assert.equal(await processOne(env, tick), undefined);
+  assert.equal(messages.length, count);
+  await saveMode(env, 'send');
+  assert.equal(await processOne(env, tick), cls);
+  assert.equal(messages.length, count + 1);
+  assert.match(messages.at(-1).rich_message.html, label);
+  assert.equal(messages.at(-1).disable_notification, true);
+  assert.equal(await processOne(env, tick), undefined);
+}
 await saveMode(env, 'watch');
-assert.equal(await processOne(env, Date.now() + 500), undefined);
 console.log('PASS D1, full feed, AI, price drop, OLX, limits, Telegram, sales');
 await dispatch('/haggle abc');
 assert.match(messages.at(-1).text, /число/);

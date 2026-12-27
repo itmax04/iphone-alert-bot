@@ -1,5 +1,5 @@
 import { inspectionDrafts } from './messages.js';
-import { getMode, getSelect, saveSelect } from './settings.js';
+import { getSelect, saveSelect } from './settings.js';
 import { sendText, escapeHtml as esc } from './telegram.js';
 import { photoUrl } from './adpage.js';
 import { analyse, deliver, marketLines, refreshReport } from './inspection.js';
@@ -106,7 +106,7 @@ export async function tradeCommand(env, cmd, text) {
     }
     return reply('На поездку при покупке вычитаю ' + (sel.trip || 0) + ' €. Изменить: <code>/trip 5</code>');
   }
-  if (cmd === '/review') return digest(env, Date.now(), false);
+  if (cmd === '/review') return digest(env, Date.now());
   const id = 'ka:' + args[0],
     price = Number(args[1]?.replace(',', '.'));
   const valid = /^\d+$/.test(args[0] || '') && /^\d{1,6}([.,]\d{1,2})?$/.test(args[1] || '') && price > 0;
@@ -133,8 +133,8 @@ export async function tradeCommand(env, cmd, text) {
     return result ? portfolio(env) : reply('Открытая покупка не найдена. Проверьте /portfolio.');
   }
 }
-export async function digest(env, until, auto = true) {
-  if (auto && (await getMode(env)) !== 'send') return;
+// Список доступен только по запросу /review, включая уже присланные карточки.
+export async function digest(env, until) {
   const candidates = (
     await env.DB.prepare(
       `SELECT i.id,i.model,i.storage,COALESCE(i.cur_price,i.price) price,i.class,i.sent_at,
@@ -142,23 +142,21 @@ export async function digest(env, until, auto = true) {
     json_extract(x.report,'$.sellerWeight') sellerWeight,
     CASE WHEN json_extract(x.report,'$.conditionRank') IS NULL THEN x.report END legacy FROM items i
     JOIN inspections x ON x.id=i.id WHERE i.sent_at>=? AND i.sent_at<? AND i.class IN ('review','negotiation')
-    AND x.report IS NOT NULL AND x.sent IS NULL ORDER BY i.sent_at DESC`,
+    AND x.report IS NOT NULL ORDER BY i.sent_at DESC`,
     )
-      .bind(until - (auto ? 3600000 : DAY), until)
+      .bind(until - DAY, until)
       .all()
   ).results;
   for (const row of candidates) {
     if (row.rank == null) row.rank = reportRank(JSON.parse(row.legacy));
   }
   const rows = mixByCondition(candidates).slice(0, 60);
-  if (!rows.length) return auto ? undefined : sendText(env, 'За сутки нет кандидатов на проверку.');
+  if (!rows.length) return sendText(env, 'За сутки нет кандидатов на проверку.');
   for (let i = 0; i < rows.length; i += 15) {
     const page = rows.slice(i, i + 15);
     await sendText(
       env,
-      '🟡 На проверку · ' +
-        (auto ? 'за час' : 'за сутки') +
-        ' · ' +
+      '🟡 На проверку · за сутки · ' +
         (i + 1) +
         '–' +
         (i + page.length) +

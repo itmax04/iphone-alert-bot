@@ -1,4 +1,3 @@
-import { digest } from './trading.js';
 // Тяжёлую диагностику запускаем отдельно от парсинга ленты через внутреннюю привязку Workers.
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import app from './index.js';
@@ -25,7 +24,6 @@ export default {
     if (!strict(env)) return;
     const now = event.scheduledTime;
     if (event.cron === '* * * * *') {
-      if (Math.floor(now / 60000) % 60 === 0) await digest(env, now).catch(() => console.error('digest failed'));
       await ctx.exports.Review.run(now);
       if (Math.floor(now / 60000) % 1440 === 185) {
         await env.DB.batch([

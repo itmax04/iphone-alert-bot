@@ -272,7 +272,7 @@ export async function deliver(env, report, manual = false) {
   const { item, ad, decision: d } = report;
   const parts = reportParts(manual || !report.forecast ? await refreshReport(env, report) : report);
   const silent = manual || d.cls !== 'deal' || quiet(Date.now());
-  const res = await sendCard(env, { parts, photos: ad?.photos || [], caption: item.model, markup: keyboard(item), silent });
+  const res = await sendCard(env, { parts, photos: ad?.photos || [], fallback: item.image, caption: item.model, markup: keyboard(item), silent });
   return res?.result?.message_id ?? null;
 }
 
@@ -322,11 +322,12 @@ export async function processOne(env, now = Date.now()) {
   const { item, decision: d } = report;
   const nextTrack = job.track ? now + 6 * 3600000 : null;
   let sent = null;
-  if ((d.cls === 'deal' || (job.track && d.cls !== 'low')) && (await getMode(env)) === 'send') {
+  // Решение ИИ определяет подпись и звук. Все прошедшие фильтры кандидаты получают карточку.
+  if ((await getMode(env)) === 'send') {
     if (job.track) report.drop = job.last_price;
     sent = await deliver(env, report);
   }
-  const stats = 'deals';
+  const stats = d.cls === 'haggle' ? 'haggles' : 'deals';
   const writes = [
     db
       .prepare(
@@ -350,7 +351,8 @@ export async function processOne(env, now = Date.now()) {
         job.id,
       ),
   ];
-  if (sent && d.cls === 'deal')
+  // В stats.sent учитываются только выгодные варианты, включая сделки после торга.
+  if (sent && (d.cls === 'deal' || d.cls === 'haggle'))
     writes.push(
       db
         .prepare(
