@@ -308,7 +308,19 @@ await assert.rejects(processOne(env, tick + 1000), /write failed/);
 sql.exec('DROP TRIGGER fail_write');
 await processOne(env, tick + 302000);
 assert.equal(sentOnce, 1);
+// Подтверждённый 429 Telegram оставляет задачу, следующий вызов отправляет её один раз.
+page = article(10008) + page;
+await runFeed(env, feed);
+const beforeFlood = messages.length;
+globalThis.fetch = async (url, init) => url.endsWith('/sendRichMessage')
+  ? Response.json({ ok: false, error_code: 429, description: 'flood' }, { status: 429 })
+  : originalFetch(url, init);
+await assert.rejects(processOne(env, tick + 2000), /flood/);
+assert.equal(messages.length, beforeFlood);
 globalThis.fetch = originalFetch;
+await processOne(env, tick + 303000);
+await processOne(env, tick + 604000);
+assert.equal(messages.length, beforeFlood + 1);
 await saveMode(env, 'watch');
 console.log('PASS D1, full feed, AI, price drop, OLX, limits, Telegram, sales');
 await dispatch('/haggle abc');
