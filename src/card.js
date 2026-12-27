@@ -223,7 +223,7 @@ export function richHtml({ alert, title, subtitle, body }, urls) {
  * — таймаут, обрыв, 5xx, не-JSON — неизвестно, дошла ли: карточку не повторяем, шлём сообщение с кнопками без фото и описания.
  *   Не ушло и оно — Telegram недоступен, бросаем.
  */
-export async function sendCard(env, { parts, photos, fallback = null, caption, markup, silent }) {
+export async function sendCard(env, { parts, photos, fallback = null, caption, markup, silent, automatic = false }) {
   const urls = photos.length ? photos.slice(0, MAX_PHOTOS).map((base) => photoUrl(base)) : [fallback].filter(Boolean);
   const html = richHtml(parts, urls); // вне try: ошибка в коде — не «неясный ответ» Telegram
   try {
@@ -238,6 +238,12 @@ export async function sendCard(env, { parts, photos, fallback = null, caption, m
     if (e.errorCode >= 400 && e.errorCode < 500) {
       console.error('rich card refused', e);
       return sendSplit(env, { text: cardLines(parts).join('\n'), urls, caption, markup, silent });
+    }
+    // Для автоматической диагностики даже короткое сообщение могло бы
+    // продублировать уже принятую карточку. Не отправляем ничего повторно.
+    if (automatic) {
+      console.error('automatic card unconfirmed');
+      return null;
     }
     console.error('rich card unconfirmed', e);
     // Все цифры и предупреждения (дефекты, обман, пометки), без описания и перевода.

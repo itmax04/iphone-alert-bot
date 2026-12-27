@@ -2,7 +2,7 @@
 // одно сообщение с коллажем и запасной путь без дублей, лимит страниц за запуск, повторная оценка по полному тексту, аргументы в письме (node:sqlite).
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { MAX_PAGES_PER_RUN, fetchAdPage, sellerCheck, splitChunks, truncate, translate, richHtml } from '../src/card.js';
+import { MAX_PAGES_PER_RUN, fetchAdPage, sellerCheck, splitChunks, truncate, translate, richHtml, sendCard } from '../src/card.js';
 import { sellerMessages, priceArguments, encodeDefects, decodeDefects } from '../src/messages.js';
 import { saveMode } from '../src/settings.js';
 import { runFeed, nextState, pickNew, FEEDS } from '../src/feeds.js';
@@ -281,6 +281,10 @@ check('429: повтор доставляет одной карточкой', [(
 // Неясно, дошла ли карточка: не повторяем и не шлём альбом — только короткое сообщение с кнопками.
 for (const [num, how] of [[10170, 'timeout'], [10171, 'html'], [10172, 'server']]) {
   fail = { sendRichMessage: how };
+  tried = [];
+  const result = await quiet(() => sendCard(env, { automatic: true, photos: [],
+    parts: { title: 'test', body: [] } }));
+  check('автоматическая диагностика без повтора ' + how, [result, tried], [null, ['sendRichMessage']]);
   r = await quiet(() => feed(ad(num)));
   const [notice] = telegram;
   check(`неясный ответ (${how}): одно короткое сообщение, без повтора карточки и альбома`, [r.sent, tried, row2(num)?.msg_id], [1, ['sendRichMessage', 'sendMessage'], 1]);

@@ -286,7 +286,7 @@ export async function deliver(env, report, manual = false) {
   const parts = reportParts(current);
   const terms = alertTerms(current);
   const silent = manual || !terms || terms.price < item.price || riskLevel(current, terms) > 0 || quiet(Date.now());
-  const res = await sendCard(env, { parts, photos: ad?.photos || [], fallback: item.image, caption: item.model, markup: keyboard(item), silent });
+  const res = await sendCard(env, { parts, photos: ad?.photos || [], fallback: item.image, caption: item.model, markup: keyboard(item), silent, automatic: !manual });
   return res?.result?.message_id ?? null;
 }
 
@@ -312,8 +312,10 @@ export async function processOne(env, now = Date.now()) {
   const original = JSON.parse(job.data);
   const finish = (cls, track = null) =>
     db.batch([
-      db.prepare('UPDATE inspections SET due=NULL,track=?,updated=? WHERE id=?').bind(track, now, job.id),
-      db.prepare('UPDATE items SET class=? WHERE id=?').bind(cls, job.id),
+      db.prepare(`UPDATE items SET class=? WHERE id=? AND EXISTS
+        (SELECT 1 FROM inspections WHERE id=? AND due=? AND attempts=?)`).bind(cls, job.id, job.id, job.due, job.attempts),
+      db.prepare('UPDATE inspections SET due=NULL,track=?,updated=? WHERE id=? AND due=? AND attempts=?')
+        .bind(track, now, job.id, job.due, job.attempts),
     ]);
   if (job.attempts > 3 || now - job.updated > DAY) {
     await finish('expired');
@@ -339,9 +341,28 @@ export async function processOne(env, now = Date.now()) {
   // Тот же порог действует и для отслеживаемого снижения цены.
   const terms = alertTerms(report);
   const haggle = terms && terms.price < item.price;
-  if (terms && (await getMode(env)) === 'send') {
-    if (job.track) report.drop = job.last_price;
-    sent = await deliver(env, report);
+  const notify = terms && (await getMode(env)) === 'send';
+  if (notify && job.track) report.drop = job.last_price;
+  // Закрываем именно свою аренду ДО Telegram. Если обработчик прерван после
+  // отправки, следующий cron не должен отправить ту же карточку ещё раз.
+  const claimed = await db.prepare(
+    `UPDATE inspections SET report=?,due=NULL,updated=?,last_price=?,track=?,attempts=0
+     WHERE id=? AND due=? AND attempts=? RETURNING id`,
+  ).bind(JSON.stringify(report), now, item.price, nextTrack, job.id, job.due, job.attempts).first();
+  if (!claimed) return;
+  if (notify) {
+    try {
+      sent = await deliver(env, report);
+    } catch (error) {
+      // Только подтверждённый отказ разрешает вернуть задачу в очередь.
+      if (error.errorCode === 429) {
+        await db.prepare(
+          `UPDATE inspections SET due=?,attempts=?,updated=?,last_price=?,track=?,report=?
+           WHERE id=? AND due IS NULL AND updated=?`,
+        ).bind(job.due, job.attempts, job.updated, job.last_price, job.track, job.report, job.id, now).run();
+      }
+      throw error;
+    }
     if (sent) report.alert = { ...terms, risk: riskLevel(report, terms), at: now };
   }
   const stats = haggle ? 'haggles' : 'deals';
@@ -349,11 +370,6 @@ export async function processOne(env, now = Date.now()) {
   const cls = !terms ? (d.cls === 'low' ? 'low' : 'review')
     : haggle ? 'negotiation' : riskLevel(report, terms) ? 'review' : 'deal';
   const writes = [
-    db
-      .prepare(
-        'UPDATE inspections SET report=?,due=NULL,sent=COALESCE(?,sent),updated=?,last_price=?,track=?,attempts=0 WHERE id=?',
-      )
-      .bind(JSON.stringify(report), sent, now, item.price, nextTrack, job.id),
     db
       .prepare(
         `UPDATE items SET class=?,msg_id=COALESCE(?,msg_id),storage=?,battery=?,cur_price=?,s_offer=?,m_eur=?,m_pct=?,sent_at=? WHERE id=?`,
@@ -374,6 +390,8 @@ export async function processOne(env, now = Date.now()) {
   // В stats.sent учитываются только выгодные варианты, включая сделки после торга.
   if (sent)
     writes.push(
+      db.prepare('UPDATE inspections SET report=?,sent=? WHERE id=? AND updated=? AND due IS NULL')
+        .bind(JSON.stringify(report), sent, job.id, now),
       db
         .prepare(
           `INSERT INTO stats(day,city,sent,${stats}) VALUES(?,?,1,1)

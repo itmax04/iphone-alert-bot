@@ -271,6 +271,44 @@ assert.equal(saved('ka:10005').forecast.offer, 270);
 assert.deepEqual(alertTerms(saved('ka:10005')), { country:'DE', price:270, profit:100 });
 await click('ask:ka:10005');
 assert.match(messages.at(-1).text, /270 €/);
+// Долгая проверка перешагнула аренду. Два обработчика, отправить вправе только второй.
+current = 180;
+page = article(10006) + page;
+await runFeed(env, feed);
+const tick = Date.now() + 1000;
+const hold = Promise.withResolvers();
+const started = Promise.withResolvers();
+const originalBatch = env.inspectBatch;
+env.inspectBatch = async (data) => {
+  started.resolve();
+  await hold.promise;
+  return originalBatch(data);
+};
+const slow = processOne(env, tick);
+await started.promise;
+env.inspectBatch = originalBatch;
+const countBefore = messages.length;
+await processOne(env, tick + 301000);
+hold.resolve();
+await slow;
+assert.equal(messages.length, countBefore + 1);
+// Сбой записи после принятия Telegram не возвращает задачу в очередь.
+page = article(10007) + page;
+await runFeed(env, feed);
+const originalFetch = globalThis.fetch;
+let sentOnce = 0;
+globalThis.fetch = async (url, init) => {
+  if (url.endsWith('/sendRichMessage')) {
+    sentOnce++;
+    sql.exec("CREATE TRIGGER fail_write BEFORE UPDATE ON items BEGIN SELECT RAISE(ABORT,'write failed'); END");
+  }
+  return originalFetch(url, init);
+};
+await assert.rejects(processOne(env, tick + 1000), /write failed/);
+sql.exec('DROP TRIGGER fail_write');
+await processOne(env, tick + 302000);
+assert.equal(sentOnce, 1);
+globalThis.fetch = originalFetch;
 await saveMode(env, 'watch');
 console.log('PASS D1, full feed, AI, price drop, OLX, limits, Telegram, sales');
 await dispatch('/haggle abc');

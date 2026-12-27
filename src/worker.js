@@ -2,15 +2,15 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import app from './index.js';
 import { processOne, queueTrack } from './inspection.js';
-import { visionBatch } from './vision.js';
+import { routedBatch } from './vision.js';
 import { DAY, strict } from './resale.js';
 
 export class Photos extends WorkerEntrypoint {
   async check(data) {
-    return visionBatch(this.env, data);
+    return routedBatch(this.env, data);
   }
 }
-const services = (env, ctx) => ({ ...env, inspectBatch: (data) => ctx.exports.Photos.check(data) });
+const services = (env, ctx) => ({ ...env, dispatchBatch: (data) => ctx.exports.Photos.check(data) });
 export class Review extends WorkerEntrypoint {
   async run(now) {
     const env = services(this.env, this.ctx);

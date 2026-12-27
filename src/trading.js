@@ -1,4 +1,5 @@
 import { inspectionDrafts } from './messages.js';
+import { usage } from './vision-quota.js';
 import { getSelect, saveSelect } from './settings.js';
 import { sendText, escapeHtml as esc } from './telegram.js';
 import { photoUrl } from './adpage.js';
@@ -84,16 +85,13 @@ export async function tradeCommand(env, cmd, text) {
   const reply = (t) => sendText(env, t);
   if (cmd === '/portfolio') return portfolio(env);
   if (cmd === '/vision') {
-    const calls =
-      (await db.prepare('SELECT calls FROM free_usage WHERE day=?').bind(new Date().toISOString().slice(0, 10)).first())?.calls ||
-      0;
     const n = (await db.prepare('SELECT count(*) n FROM inspections WHERE due IS NOT NULL').first()).n;
     return reply(
       'Проверка фото · ' +
         (env.VISION_PLAN === 'workers-free' ? 'Workers Free' : 'отключена') +
-        ' · зарезервировано ' +
-        calls +
-        '/216 пакетов за сутки UTC. В очереди ' +
+        ' · пакеты за сутки UTC (сброс в 00:00)\n' +
+        (await usage(env)) +
+        '\nВ очереди ' +
         n +
         '. При сбое или исчерпании лимита прогноз от 100 € приходит с пометкой о неполной проверке.',
     );

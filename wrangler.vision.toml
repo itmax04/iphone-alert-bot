@@ -1,0 +1,16 @@
+name = "iphone-alert-vision"
+main = "src/vision-backup.js"
+compatibility_date = "2026-09-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+VISION_PLAN = "workers-free"
+
+[ai]
+binding = "AI"
+
+[observability]
+enabled = false
+
+# Только VISION_KEY, отдельный для каждого аккаунта.
