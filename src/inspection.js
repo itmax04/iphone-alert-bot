@@ -1,3 +1,4 @@
+import { MIN_OFFERS } from './scenarios.js';
 import { conditionRank, reportRank, priorityLabel } from './priority.js';
 import { forecast } from './forecast.js';
 import { profile, quotes, keyOf, names, variantOf, decide, bid, goalOf, sample, writeSamples, DAY } from './resale.js';
@@ -136,8 +137,14 @@ export async function analyse(env, original, ad, now, previous = null, additiona
     at: now,
   };
   report.forecast = await forecast(env, report, now, null, { rate, sel, filter });
+  alignOffer(report);
   report.conditionRank = reportRank(report);
   return report;
+}
+
+// В карточке и немецком черновике используем цену расчёта с учётом допустимого торга.
+function alignOffer({ decision, forecast }) {
+  if (decision.cls === 'haggle' && forecast.offer && forecast.offer <= decision.offer) forecast.offer = decision.offer;
 }
 
 export function marketLines(report) {
@@ -170,8 +177,31 @@ export function marketLines(report) {
   return lines;
 }
 
+// Только цены сопоставимых устройств. Запасные оценки в карточке не дают права на рассылку.
+const noBargain = /\b(?:preis\s+(?:ist\s+)?(?:fix|fest)|kein(?:e[ns]?)?\s+(?:vb|(?:preis)?verhandlung\w*|preisnachlass|handeln)|nicht\s+verhandelbar|nur\s+fp|fp)\b/i;
+export function alertTerms(report) {
+  const { decision: d, item, forecast: f, reasons, vision, markets } = report;
+  if (d.cls !== 'deal' && d.cls !== 'haggle') return null;
+  if (reasons.length || report.sellerWeight < 0 || report.repeat || report.state.blocked || report.ad?.reserved) return null;
+  if (vision.error || vision.conflict || !vision.total || vision.photos.length !== vision.total) return null;
+  const market = markets[d.country];
+  const shown = f?.markets?.[d.country];
+  if (!market?.healthMatch || market.wide || !(market.n >= MIN_OFFERS) || !shown || shown.unsafe) return null;
+  const haggle = d.cls === 'haggle';
+  const price = haggle ? d.offer : item.price;
+  if (haggle) {
+    if (!f.allowHaggle || f.fixed || f.offer !== price || price >= item.price) return null;
+    if (noBargain.test([item.title, report.ad?.title, item.description].join(' '))) return null;
+  }
+  if (!(price > 0 && price <= d.limit && price <= shown.limit)) return null;
+  const profit = Math.floor(market.net - d.extra - price);
+  if (!Number.isFinite(profit) || !(profit >= Math.max(100, d.goal)) || shown.net !== market.net - d.extra) return null;
+  return { country: d.country, profit, price };
+}
+
 export function reportParts(report) {
   const { item, ad, vision: v, decision: d, state, reasons } = report;
+  const terms = alertTerms(report);
   const good = d.cls === 'deal';
   const status = good
     ? d.marginEur >= 150
@@ -183,6 +213,11 @@ export function reportParts(report) {
         ? '🤝 Только после торга'
         : '🟡 На проверку';
   const lines = ['📍 ' + esc(item.location) + ' · цель ' + d.goal + ' €' + (d.extra ? ' · дорога −' + d.extra + ' €' : '')];
+  if (terms) {
+    const mark = terms.profit >= 150 && d.cls === 'haggle' ? '💎 ' : '';
+    lines.unshift(mark + flag[terms.country] + ' <b>Прогноз +' + terms.profit + ' €</b> при покупке за ' + terms.price + ' €' +
+      (d.cls === 'haggle' ? ' · только если продавец согласится' : ''));
+  }
   const rank = reportRank(report);
   if (rank <= 3) lines.push(priorityLabel(rank, state.health) + 'приоритет по состоянию');
   lines.push(...marketLines(report));
@@ -265,6 +300,7 @@ export async function refreshReport(env, report, live = null) {
     decision.cls = 'review';
   const current = { ...report, markets, decision, reasons };
   current.forecast = await forecast(env, current, now, live, { rate, sel, filter });
+  alignOffer(current);
   return current;
 }
 
@@ -322,8 +358,8 @@ export async function processOne(env, now = Date.now()) {
   const { item, decision: d } = report;
   const nextTrack = job.track ? now + 6 * 3600000 : null;
   let sent = null;
-  // Решение ИИ определяет подпись и звук. Все прошедшие фильтры кандидаты получают карточку.
-  if ((await getMode(env)) === 'send') {
+  // Тот же порог действует и для отслеживаемого снижения цены.
+  if (alertTerms(report) && (await getMode(env)) === 'send') {
     if (job.track) report.drop = job.last_price;
     sent = await deliver(env, report);
   }

@@ -28,7 +28,7 @@ console.log('PASS resale');
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { writeSamples, sample, quotes } from '../src/resale.js';
-import { processOne, queueTrack } from '../src/inspection.js';
+import { alertTerms, processOne, queueTrack } from '../src/inspection.js';
 import { reserve, parseVision } from '../src/vision.js';
 import { runFeed, FEEDS } from '../src/feeds.js';
 import { saveMode } from '../src/settings.js';
@@ -128,6 +128,34 @@ assert.equal(await processOne(env, start), 'deal');
 assert.equal(await processOne(env, start), undefined);
 assert.equal(messages.length, 1);
 assert.match(messages[0].rich_message.html, /Проходит|Отличная/);
+assert.match(messages[0].rich_message.html, /Прогноз \+\d+ €/);
+const saved = (id) => JSON.parse(sql.prepare('SELECT report FROM inspections WHERE id=?').get(id).report);
+const deal = saved('ka:10001');
+const boundaryPrice = deal.markets.DE.net - 100;
+const atGoal = { ...deal, item: { ...deal.item, price: boundaryPrice } };
+assert.deepEqual(alertTerms(atGoal), { country: 'DE', price: boundaryPrice, profit: 100 });
+for (const patch of [
+  { item: { ...atGoal.item, price: boundaryPrice + 1 } },
+  { decision: { ...deal.decision, goal: 120 } },
+  { reasons: ['новый аккаунт продавца'] },
+  { sellerWeight: -1 },
+  { markets: { DE: { ...deal.markets.DE, n: 4 } } },
+  { vision: { ...deal.vision, error: 'quota' } },
+  { forecast: { ...deal.forecast, markets: {} } },
+]) assert.equal(alertTerms({ ...atGoal, ...patch }), null);
+// На украинском рынке вычет уже есть в котировке. Дорогу учитываем один раз.
+const ua = quote(rows.map(r => ({ ...r, price: r.price * 50 })), 'UA', rate, null, now);
+assert.equal(ua.net, 362);
+const tripCase = (trip) => {
+  const markets = { DE: null, UA: ua };
+  const decision = decide({ ...input, markets, price: 250, offer: 250, extra: trip });
+  return alertTerms({
+    ...deal, decision, markets, item: { ...deal.item, price: 250 },
+    forecast: { markets: { UA: { net: ua.net - trip, limit: decision.limit, unsafe: false } } },
+  });
+};
+assert.deepEqual(tripCase(12), { country: 'UA', profit: 100, price: 250 });
+assert.equal(tripCase(13), null);
 const chat = { id: 1 };
 const dispatch = (text) => handleUpdate(env, { message: { chat, text } });
 const click = (data) => handleUpdate(env, { callback_query: { message: { chat }, id: 'q', data } });
@@ -156,16 +184,9 @@ assert.equal(await reserve(env, 1), false);
 page = article(10002) + page;
 await runFeed(env, feed);
 assert.equal(await processOne(env, Date.now() + 200), 'review');
-assert.equal(messages.length, before + 1, 'review must be sent automatically');
-const reviewCard = messages.at(-1);
-assert.match(reviewCard.rich_message.html, /На проверку/);
-assert.match(reviewCard.rich_message.html, /<tg-collage>/);
-assert.match(reviewCard.rich_message.html, /бесплатный лимит/);
-assert.ok(reviewCard.reply_markup.inline_keyboard.flat().some(b => b.callback_data === 'ask:ka:10002'));
-assert.equal(reviewCard.disable_notification, true);
-assert.equal(sql.prepare("SELECT sent FROM inspections WHERE id='ka:10002'").get().sent, messages.length);
+assert.equal(messages.length, before, 'no automatic alert without AI verification');
+assert.equal(sql.prepare("SELECT sent FROM inspections WHERE id='ka:10002'").get().sent, null);
 assert.equal(await processOne(env, Date.now() + 400), undefined);
-assert.equal(messages.length, before + 1);
 assert.doesNotMatch(readFileSync(new URL('../src/worker.js', import.meta.url), 'utf8'), /\bdigest\(/);
 const { digest } = await import('../src/trading.js');
 await digest(env, Date.now() + 1000);
@@ -174,7 +195,9 @@ assert.equal(messages.at(-1).disable_notification, true);
 assert.match(messages.at(-1).text, /На проверку/);
 await click('again:ka:10002');
 assert.match(messages.at(-1).rich_message.html, /бесплатный лимит/);
-// Два новых кандидата: режим watch должен оставить задачу в очереди, send — прислать ровно одну карточку.
+assert.match(messages.at(-1).rich_message.html, /<tg-collage>/);
+assert.ok(messages.at(-1).reply_markup.inline_keyboard.flat().some(b => b.callback_data === 'ask:ka:10002'));
+// В watch задача остаётся в очереди. В send проходят только сделки с расчётной прибылью от 100 €.
 sql.exec('DELETE FROM free_usage; DELETE FROM photo_matches;');
 env.inspectBatch = async () => ({ ...parseVision({ response: vision }, 3), digests: [] });
 for (const [n, price, cls, label] of [[10003, '285 € VB', 'haggle', /после торга/], [10004, 430, 'low', /Ниже цели|условия торга/]]) {
@@ -188,11 +211,30 @@ for (const [n, price, cls, label] of [[10003, '285 € VB', 'haggle', /посл�
   assert.equal(messages.length, count);
   await saveMode(env, 'send');
   assert.equal(await processOne(env, tick), cls);
-  assert.equal(messages.length, count + 1);
-  assert.match(messages.at(-1).rich_message.html, label);
-  assert.equal(messages.at(-1).disable_notification, true);
+  if (cls === 'haggle') {
+    assert.equal(messages.length, count + 1);
+    assert.match(messages.at(-1).rich_message.html, label);
+    assert.match(messages.at(-1).rich_message.html, /<tg-collage>/);
+    assert.match(messages.at(-1).rich_message.html, /при покупке за 260 €/i);
+    const negotiation = saved('ka:10003');
+    assert.ok(alertTerms(negotiation).profit >= 100);
+    assert.equal(negotiation.forecast.offer, 260);
+    for (const text of ['kein VB', 'Keine Preisverhandlungen', 'Preis ist fix', 'Nur FP'])
+      assert.equal(alertTerms({ ...negotiation, ad: { ...negotiation.ad, title: text } }), null);
+    assert.equal(alertTerms({ ...negotiation, forecast: { ...negotiation.forecast, fixed: true } }), null);
+    assert.equal(messages.at(-1).disable_notification, true);
+  } else {
+    assert.equal(messages.length, count, 'no automatic alert below target');
+    assert.equal(sql.prepare("SELECT sent FROM inspections WHERE id='ka:10004'").get().sent, null);
+  }
   assert.equal(await processOne(env, tick), undefined);
 }
+// Отслеживаемая цена снизилась, но до цели далеко. Повторное уведомление не нужно.
+sql.prepare("UPDATE inspections SET track=?,due=?,updated=? WHERE id='ka:10004'").run(now, now, now);
+current = 420;
+const beforeDrop = messages.length;
+assert.equal(await processOne(env, Date.now() + 600), 'low');
+assert.equal(messages.length, beforeDrop);
 await saveMode(env, 'watch');
 console.log('PASS D1, full feed, AI, price drop, OLX, limits, Telegram, sales');
 await dispatch('/haggle abc');
