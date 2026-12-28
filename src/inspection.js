@@ -1,6 +1,7 @@
 import { alertTerms, alignOffer, riskLevel, riskLabel } from './alerts.js';
 export { alertTerms } from './alerts.js';
 import { conditionRank, reportRank, priorityLabel } from './priority.js';
+import { repairReason, issuePart } from './repair.js';
 import { olxLines } from './olx-comparison.js';
 import { forecast } from './forecast.js';
 import { profile, compareMarkets, keyOf, names, variantOf, decide, bid, goalOf, sample, writeSamples, DAY } from './resale.js';
@@ -102,7 +103,11 @@ export async function analyse(env, original, ad, now, previous = null, additiona
   if (repeat) reasons.push(repeat);
   const textFaults = [...state.faults];
   for (const p of vision.photos) {
-    for (const issue of p.issues) if (issue.certain && !state.faults.includes(issue.part)) state.faults.push(issue.part);
+    for (const issue of p.issues) {
+      if (!issue.certain) continue;
+      const part = issuePart(issue);
+      if (!state.faults.includes(part)) state.faults.push(part);
+    }
     if (p.battery != null) {
       if (state.health != null && state.health !== p.battery) reasons.push('ёмкость аккумулятора расходится');
       state.health = p.battery;
@@ -138,6 +143,7 @@ export async function analyse(env, original, ad, now, previous = null, additiona
     reasons: [...new Set(reasons)],
     at: now,
   };
+  report.repair = repairReason(report);
   report.forecast = await forecast(env, report, now, null, { rate, sel, filter, uaRows });
   alignOffer(report);
   report.conditionRank = reportRank(report);
@@ -199,6 +205,7 @@ export function reportParts(report) {
     if (q.confidence === 'низкая') lines.push('Предварительный расчёт · ' + esc(q.source) + '. Проверьте цену продажи.');
     if (risk >= 2) lines.push('Сначала проверьте устройство и продавца лично. Не вносите предоплату.');
   }
+  if (report.repair) lines.push('🔧 Вне рассылки. ' + esc(report.repair));
   const rank = reportRank(report);
   if (!risk && rank <= 3) lines.push(priorityLabel(rank, state.health) + 'приоритет по состоянию');
   if (report.drop) lines.push('📉 Цена снизилась с ' + report.drop + ' € до ' + item.price + ' €');
@@ -283,7 +290,7 @@ export async function refreshReport(env, report, live = null) {
   if (now - report.at > DAY) reasons.push('цена покупки и наличие требуют повторной проверки');
   if (['deal', 'haggle'].includes(decision.cls) && (decision.cls !== report.decision.cls || reasons.length))
     decision.cls = 'review';
-  const current = { ...report, markets, decision, reasons };
+  const current = { ...report, markets, decision, reasons, repair: repairReason(report) };
   current.forecast = await forecast(env, current, now, live, { rate, sel, filter, uaRows });
   alignOffer(current);
   return current;
@@ -292,8 +299,9 @@ export async function refreshReport(env, report, live = null) {
 export async function deliver(env, report, manual = false) {
   const { item, ad } = report;
   const current = manual || !report.forecast ? await refreshReport(env, report) : report;
-  const parts = reportParts(current);
   const terms = alertTerms(current);
+  if (!manual && !terms) return null;
+  const parts = reportParts(current);
   const silent = manual || !terms || terms.price < item.price || riskLevel(current, terms) > 0 || quiet(Date.now());
   const res = await sendCard(env, { parts, photos: ad?.photos || [], fallback: item.image, caption: item.model, markup: keyboard(item), silent, automatic: !manual });
   return res?.result?.message_id ?? null;
@@ -376,7 +384,7 @@ export async function processOne(env, now = Date.now()) {
   }
   const stats = haggle ? 'haggles' : 'deals';
   // Диагностика остаётся в decision. В items и stats записываем условия карточки.
-  const cls = !terms ? (d.cls === 'low' ? 'low' : 'review')
+  const cls = report.repair ? 'repair' : !terms ? (d.cls === 'low' ? 'low' : 'review')
     : haggle ? 'negotiation' : riskLevel(report, terms) ? 'review' : 'deal';
   const writes = [
     db

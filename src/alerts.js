@@ -1,3 +1,5 @@
+import { repairReason } from './repair.js';
+
 // Цена покупки для рассылки учитывает сигналы самого объявления.
 // Более низкая сумма в ручном черновике сама по себе не повод для уведомления.
 const noBargain = /\b(?:preis\s+(?:ist\s+)?(?:fix|fest)|kein(?:e[ns]?)?\s+(?:vb|(?:preis)?verhandlung\w*|preisnachlass|handeln)|nicht\s+verhandelbar|nur\s+fp|fp)\b/i;
@@ -16,6 +18,8 @@ export function alignOffer({ decision, forecast: f, item, ad }) {
 export function alertTerms(report) {
   const { item, decision: d, forecast: f, state } = report;
   if (!f?.markets || state.blocked || !(item.price > 0)) return null;
+  const repair = report.repair === undefined ? repairReason(report) : report.repair;
+  if (repair) return null;
   const prices = [item.price];
   if (f.allowHaggle && !f.fixed && f.offer === d.offer && d.offer > 0 && d.offer < item.price &&
       !noBargain.test([item.title, report.ad?.title, item.description].join(' '))) prices.push(d.offer);

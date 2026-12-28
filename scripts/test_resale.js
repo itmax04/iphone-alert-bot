@@ -78,6 +78,7 @@ sql.prepare('INSERT INTO market VALUES (?,?,?,?,?,?)').run(model, '256 GB', 335,
 sql.prepare("INSERT INTO market VALUES ('_meta','*',0,0,0,?)").run(now);
 const messages = [];
 let current = 199;
+let fullDescription = 'Gebraucht.';
 const article = (n) =>
   '<article class="aditem" data-adid="' +
   n +
@@ -98,7 +99,7 @@ globalThis.fetch = async (url, init) => {
         gallery.map((p) => '<img data-imgsrc="' + p + '">').join('') +
         '<h1 id="viewad-title">iPhone 14 Pro 256 GB</h1><p id="viewad-price">' +
         current +
-        (typeof current === 'string' ? '' : ' €') + '</p><p id="viewad-description-text">Gebraucht.</p></div>',
+        (typeof current === 'string' ? '' : ' €') + '</p><p id="viewad-description-text">' + fullDescription + '</p></div>',
     );
   if (url.startsWith('https://www.kleinanzeigen.de/')) return new Response(page);
   throw Error('unexpected request');
@@ -337,6 +338,45 @@ globalThis.fetch = originalFetch;
 await processOne(env, tick + 303000);
 await processOne(env, tick + 604000);
 assert.equal(messages.length, beforeFlood + 1);
+// Одинаковый порог при первом обнаружении и падении цены. Без сетевых вызовов.
+const priorSent = sql.prepare('SELECT sum(sent) n FROM stats').get().n;
+const initial = messages.length;
+current = 150;
+const evidence = note => async () => ({
+  ...parseVision({ response: { ...vision, photos: vision.photos.map((p, i) =>
+    i === 1 ? { ...p, issues: [{ part: 'display', certain: true, note }] } : p) } }, 3),
+  digests: [],
+});
+async function checkRepair(id, description, note) {
+  fullDescription = description;
+  env.inspectBatch = evidence(note);
+  page = article(id) + page;
+  await runFeed(env, feed);
+  await processOne(env, Date.now() + 2000);
+  return saved('ka:' + id);
+}
+const replaced = await checkRepair(10009, 'Display wurde ausgetauscht.', 'Царапина на дисплее');
+assert.match(replaced.repair, /замена дисплея/);
+assert.equal(alertTerms({ ...replaced, repair: null }).profit >= 100, true);
+const lines = await checkRepair(10010, 'Gebraucht.', 'Вертикальная полоса на экране');
+assert.match(lines.repair, /Фото №2/);
+assert.equal(messages.length, initial);
+assert.equal(sql.prepare("SELECT count(*) n FROM items WHERE class='repair'").get().n, 2);
+assert.equal(sql.prepare('SELECT sum(sent) n FROM stats').get().n, priorSent);
+const cosmetic = await checkRepair(10011, 'Display mit Kratzer.', 'Тонкая царапина в верхнем левом углу');
+assert.equal(cosmetic.repair, null);
+assert.deepEqual(cosmetic.state.faults, ['scratches']);
+assert.equal(messages.length, initial + 1);
+assert.match(messages.at(-1).rich_message.html, /Тонкая царапина/);
+fullDescription = 'Face ID funktioniert nicht';
+current = 145;
+sql.prepare("UPDATE inspections SET track=?, due=? WHERE id='ka:10011'").run(now,now);
+await processOne(env, Date.now() + 3000);
+assert.match(saved('ka:10011').repair, /Face ID/);
+assert.equal(messages.length, initial + 1);
+assert.equal(sql.prepare('SELECT sum(sent) n FROM stats').get().n, priorSent + 1);
+fullDescription = 'Gebraucht.';
+
 await saveMode(env, 'watch');
 console.log('PASS D1, full feed, AI, price drop, OLX, limits, Telegram, sales');
 await dispatch('/haggle abc');

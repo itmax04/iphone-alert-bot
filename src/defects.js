@@ -55,7 +55,7 @@ const ACCESSORY_SUBJECT =
 const NAMED_PART = new RegExp(Object.values(PARTS).map((re) => re.source.replace(/\|\\b(?:hinten|vorne\?)\\b/g, '')).join('|'));
 
 /** Есть ли в фразе слово о поломке без отрицания перед ним или после. */
-function damaged(phrase, re) {
+export function damaged(phrase, re) {
   for (const m of phrase.matchAll(re)) {
     if (!NEGATION.test(phrase.slice(0, m.index)) && !NEGATION_AFTER.test(phrase.slice(m.index + m[0].length))) return true;
   }
