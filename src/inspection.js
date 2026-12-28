@@ -180,8 +180,15 @@ export function reportParts(report) {
   const terms = alertTerms(report);
   const risk = riskLevel(report, terms);
   const haggle = terms && terms.price < item.price;
+  // В городах-землях в поле объявления часто указан только район.
+  const region = item.feed?.split('-')[1];
+  const place = (item.location || '').trim().replace(/^\d{5}\s*/, '').replace(/\s+/g, ' ');
+  const city = region === 'be' ? 'Berlin' : region === 'hh' ? 'Hamburg' : place || 'Город не указан';
+  const headline = '📍 ' + esc(truncate(city, 40)) + (terms ? ' · прибыль ≈ ' + signed(terms.profit) : '');
   const status = terms
-    ? riskLabel(risk) + (haggle ? ' · 🤝 Только после торга' : ' · По текущей цене') + (risk ? ' · Нужна проверка' : '')
+    ? riskLabel(risk) +
+      (haggle ? ' · 🤝 Только после торга до ' + terms.price + ' €' : ' · По текущей цене') +
+      (risk ? ' · Нужна проверка' : '')
     : 'На проверку · ' + (d.cls === 'low' ? 'ниже цели' : 'нет подходящего расчёта');
   const lines = ['📍 ' + esc(item.location) + ' · цель ' + d.goal + ' €' + (d.extra ? ' · дорога −' + d.extra + ' €' : '')];
   if (terms) {
@@ -233,7 +240,7 @@ export function reportParts(report) {
   if (report.seller) lines.push(esc(report.seller));
   if (ad?.description) lines.push(...descriptionBlocks({ de: truncate(ad.description, 380), ru: v.summary }));
   return {
-    alert: '<b>' + status + '</b>',
+    alert: '<b>' + headline + '</b>\n<b>' + status + '</b>',
     title: esc([item.model, item.storage, item.price + ' €' + (item.negotiable ? ' VB' : '')].filter(Boolean).join(' · ')),
     subtitle: esc(truncate(item.title, 140)),
     icon: '🔎',

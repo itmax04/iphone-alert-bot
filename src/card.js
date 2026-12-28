@@ -190,7 +190,7 @@ export function cardLines({ alert, icon, title, subtitle, body }) {
  */
 export function richHtml({ alert, title, subtitle, body }, urls) {
   const blocks = [];
-  if (alert) blocks.push(`<blockquote>${alert}</blockquote>`);
+  if (alert) blocks.push(`<blockquote>${alert.replace(/\n/g, '<br>')}</blockquote>`);
   const add = (lines) => {
     let run = [];
     const flush = () => {

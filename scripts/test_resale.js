@@ -1,3 +1,4 @@
+import { cardLines, richHtml } from '../src/card.js';
 import assert from 'node:assert/strict';
 import { profile, decide, quote, thresholds } from '../src/resale.js';
 const now = Date.now();
@@ -134,6 +135,20 @@ const deal = saved('ka:10001');
 const boundaryPrice = deal.markets.DE.net - 100;
 const atGoal = { ...deal, item: { ...deal.item, price: boundaryPrice } };
 assert.deepEqual(alertTerms(atGoal), { country: 'DE', price: boundaryPrice, profit: 100 });
+// Сумма в начале берётся из условий отправки, а не из лучшего сценария.
+const preview = reportParts(atGoal);
+const firstLine = '<b>📍 Berlin · прибыль ≈ +100 €</b>';
+assert.equal(cardLines(preview)[0].split('\n')[0], firstLine);
+assert.ok(richHtml(preview, ['photo']).startsWith('<blockquote>' + firstLine + '<br><b>🟢'));
+assert.ok(messages[0].rich_message.html.startsWith('<blockquote><b>📍 Berlin · прибыль ≈ +' + alertTerms(deal).profit + ' €</b><br>'));
+const headerAt = (location, feed = 'ph-mv') => reportParts({ ...atGoal, item: { ...atGoal.item, feed, location } }).alert;
+assert.match(headerAt('18055 Rostock'), /^<b>📍 Rostock ·/);
+assert.match(headerAt('10115 Mitte', 'ph-be'), /^<b>📍 Berlin ·/);
+assert.match(headerAt('  12345 A & <B>  '), /^<b>📍 A &amp; &lt;B&gt; ·/);
+assert.match(headerAt(null), /Город не указан/);
+assert.ok(headerAt('A'.repeat(38) + '&Bremen').includes('&amp;… · прибыль'));
+assert.doesNotMatch(reportParts({ ...atGoal, state: { ...atGoal.state, blocked: true } }).alert, /прибыль|\+100/);
+
 for (const patch of [
   { item: { ...atGoal.item, price: boundaryPrice + 1 } },
   { decision: { ...deal.decision, goal: 120 } },
@@ -261,6 +276,7 @@ const beforeRisk = messages.length;
 assert.equal(await processOne(env, Date.now() + 800), 'review');
 assert.equal(messages.length, beforeRisk + 1);
 const riskyCard = messages.at(-1);
+assert.match(riskyCard.rich_message.html, /^<blockquote><b>📍 Berlin · прибыль ≈ \+100 €<\/b><br><b>🟡 .*Только после торга до 270 €/);
 assert.match(riskyCard.rich_message.html, /🟡.*после торга.*Прогноз \+100 €.*за 270 €/s);
 assert.match(riskyCard.rich_message.html, /Фото №2.*камера.*пятно &lt;слева&gt; &amp; блик/s);
 assert.match(riskyCard.rich_message.html, /противоречие/);
