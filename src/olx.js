@@ -95,6 +95,15 @@ export function recognizeOffer(offer) {
   if (!r || unclearVariant(title, r)) return null;
   if (!['iphone', 'samsung', 'pixel'].includes(r.category)) return r;
   const field = param(offer, 'storage')?.label?.replace(/\s?ГБ/i, ' GB').replace(/\s?ТБ/i, ' TB');
+  // Конфликт между заголовком и полем памяти не разрешаем догадкой.
+  if (field && r.variant && field !== r.variant) return null;
+  // В заголовках OLX единицы часто опускают («iphone 15 pro 256»).
+  // Голое число может опровергнуть поле, но само по себе не задаёт память.
+  if (field && !r.variant) {
+    for (const match of title.matchAll(/(?:^|[\s/])(64|128|256|512)(?:\s?gb)?(?=$|[\s,/])/gi)) {
+      if (field !== match[1] + ' GB') return null;
+    }
+  }
   return field ? { ...r, variant: field } : r;
 }
 

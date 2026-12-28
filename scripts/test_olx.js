@@ -35,6 +35,7 @@ check('запросы', [
 // --- Распознавание реальных заголовков OLX ---
 const rec = (title, o) => { const r = recognizeOffer(offer(title, 1, o)); return r ? `${r.model}|${r.variant}` : null; };
 const REAL = [
+  ['iphone 15 pro 256', { storage: '128 ГБ' }, null], // конфликт поля и заголовка
   ['iphone 15 pro 256', { storage: '256 ГБ' }, 'iPhone 15 Pro|256 GB'],
   ['Iphone 15 pro 256 Білий', { storage: '256 ГБ' }, 'iPhone 15 Pro|256 GB'],
   ['Продам IPhone 15 PRO MAX 256 Neverlock', { storage: '256 ГБ' }, 'iPhone 15 Pro Max|256 GB'],

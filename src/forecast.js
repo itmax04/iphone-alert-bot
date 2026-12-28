@@ -2,7 +2,8 @@
 import { eurRate, getSellTable, priceData } from './market.js';
 import { getSelect, getPriceFilter, priceCap } from './settings.js';
 import { DAY, names, variantOf } from './resale.js';
-import { FIXED_COSTS_EUR, sellPriceUah } from './scenarios.js';
+import { batteryWear, olxGuide } from './olx-comparison.js';
+import { FIXED_COSTS_EUR, MIN_OFFERS, sellPriceUah } from './scenarios.js';
 import { FIXED_RE } from './select.js';
 
 // Относительный резерв при отсутствии аналогов в том же состоянии.
@@ -37,8 +38,7 @@ export function adjustments({ state, textFaults = [], vision }) {
     parts.add('scratches');
   }
   const cuts = [...parts].filter((k) => k !== 'battery').map((k) => [k, discount[k]]);
-  const h = state.health;
-  const wear = h == null || h >= 90 ? 0 : h >= 85 ? 2 : h >= 80 ? 5 : h >= 75 ? 10 : 15;
+  const wear = batteryWear(state.health);
   const battery = Math.max(wear, parts.has('battery') ? 10 : 0);
   if (battery) cuts.push(['battery', battery]);
   return cuts;
@@ -81,23 +81,28 @@ function projected(country, base, report, cuts, fx, cap, percent) {
   // У сопоставимых аппаратов дефекты уже в цене. Если АКБ не удалось
   // сопоставить, учитываем только износ, не учтённый ключом battery.
   const matched = exact || base.alreadyMatched;
-  const applied = cuts.filter(
-    ([key]) => !matched || (key === 'battery' && !matched.healthMatch && !state.faults.includes('battery')),
-  );
+  const applied = base.adjusted
+    ? []
+    : cuts.filter(
+        ([key]) => !matched || (key === 'battery' && !matched.healthMatch && !state.faults.includes('battery')),
+      );
   let value = base.eur;
   const notes = [];
   for (const [key, pct] of applied) {
     value *= 1 - pct / 100;
     notes.push(names[key] + ' −' + pct + '%');
   }
-  const gross = exact && !applied.length ? Math.floor((exact.p25 * 0.95) / (ua ? fx : 1)) : Math.floor(value * 0.95);
-  const fast = exact && !applied.length ? Math.floor((exact.p25 * 0.9) / (ua ? fx : 1)) : Math.floor(value * 0.9);
+  const anchor = base.anchor ?? exact?.p25;
+  const gross = anchor && !applied.length ? Math.floor((anchor * 0.95) / (ua ? fx : 1)) : Math.floor(value * 0.95);
+  const fast = anchor && !applied.length ? Math.floor((anchor * 0.9) / (ua ? fx : 1)) : Math.floor(value * 0.9);
   const net = gross - fee - trip;
-  const unsafe = state.blocked || report.reasons.some((r) => /модель или версия не совпадает|объём памяти расходится/.test(r));
+  const unsafe =
+    state.blocked || report.reasons.some((r) => /модель или версия не совпадает|объём памяти расходится/.test(r));
   const limit = Math.floor(Math.min(net - goal, net / (1 + percent / 100), cap ?? Infinity));
   const reliable =
     exact &&
     exact.healthMatch &&
+    !(ua && state.health == null) &&
     !exact.wide &&
     !unsafe &&
     !report.reasons.length &&
@@ -112,7 +117,7 @@ function projected(country, base, report, cuts, fx, cap, percent) {
     gross,
     fast,
     net,
-    uah: ua && fx ? Math.floor(value * 0.95 * fx) : null,
+    uah: ua && fx ? Math.floor((anchor && !applied.length ? anchor : value * fx) * 0.95) : null,
     margin: unsafe ? null : net - item.price,
     limit: unsafe || limit <= 0 ? null : limit,
     confidence: reliable ? 'средняя' : 'низкая',
@@ -132,11 +137,15 @@ export async function forecast(env, report, now = Date.now(), live = null, conte
   ]);
   // Новый курс мог прийти после запуска cron.
   const fx =
-    rate?.uahPerEur > 0 && rate.fetchedAt <= Math.max(now, Date.now()) && now - rate.fetchedAt <= DAY ? rate.uahPerEur : null;
+    rate?.uahPerEur > 0 && rate.fetchedAt <= Math.max(now, Date.now()) && now - rate.fetchedAt <= DAY
+      ? rate.uahPerEur
+      : null;
   const fallback = !pair.market && item.storage ? await priceData(env, item.model, null) : null;
   const market = pair.market || fallback?.market;
   const olx =
-    live?.median > 0 && live.n > 0 && !live.partial ? { ...live, updated_at: live.at ?? now, variant: item.storage } : pair.olx;
+    live?.median > 0 && live.n > 0 && !live.partial
+      ? { ...live, updated_at: live.at ?? now, variant: item.storage }
+      : pair.olx;
   const owner = sellPriceUah(sell, item.model, item.storage);
   const bases = {};
   if (market?.median > 0)
@@ -161,6 +170,20 @@ export async function forecast(env, report, now = Date.now(), live = null, conte
       bases[country] = { eur: q.p25 / currency, matched: q, source: 'нижний квартиль аналогов', n: q.n };
     }
   }
+  const cuts = adjustments(report);
+  const guide = olxGuide(context.uaRows, report, cuts);
+  if (guide) {
+    guide.used = Boolean(fx && guide.n >= MIN_OFFERS);
+    if (guide.used && (!guide.strict || !bases.UA?.matched)) {
+      bases.UA = {
+        eur: guide.p25 / fx,
+        anchor: guide.p25,
+        adjusted: true,
+        n: guide.n,
+        source: 'OLX по версии с учётом состояния',
+      };
+    }
+  }
   // Не переносим цену уже повреждённого устройства в другую страну с повторным вычетом.
   if (!bases.UA || !bases.DE) {
     const ratio = await regionRatio(env.DB, item, fx, now);
@@ -170,11 +193,13 @@ export async function forecast(env, report, now = Date.now(), live = null, conte
       bases[to] = {
         eur: bases[from].eur * (from === 'DE' ? ratio || 1 : 1 / (ratio || 1)),
         alreadyMatched: bases[from].matched,
-        source: ratio ? 'по рынку ' + from + ' и соотношению цен категории' : 'сценарий по цене ' + from + ' без местных данных',
+        adjusted: bases[from].adjusted,
+        source: ratio
+          ? 'по рынку ' + from + ' и соотношению цен категории'
+          : 'сценарий по цене ' + from + ' без местных данных',
       };
   }
   const cap = priceCap(filter, item.model, item.feed.split('-')[0]);
-  const cuts = adjustments(report);
   const result = {};
   for (const country of ['DE', 'UA']) {
     const base = bases[country];
@@ -194,5 +219,5 @@ export async function forecast(env, report, now = Date.now(), live = null, conte
   const target = Math.floor(Math.min(limit ?? 0, item.price * 0.95, report.decision.offer) / 5) * 5;
   const wanted = Math.max(target, floor);
   const offer = !fixed && sel.haggle > 0 && wanted > 0 && wanted < item.price && wanted <= limit ? wanted : null;
-  return { markets: result, offer, fixed, allowHaggle: sel.haggle > 0, limit, at: now };
+  return { markets: result, olx: guide, offer, fixed, allowHaggle: sel.haggle > 0, limit, at: now };
 }

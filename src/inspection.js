@@ -1,8 +1,9 @@
 import { alertTerms, alignOffer, riskLevel, riskLabel } from './alerts.js';
 export { alertTerms } from './alerts.js';
 import { conditionRank, reportRank, priorityLabel } from './priority.js';
+import { olxLines } from './olx-comparison.js';
 import { forecast } from './forecast.js';
-import { profile, quotes, keyOf, names, variantOf, decide, bid, goalOf, sample, writeSamples, DAY } from './resale.js';
+import { profile, compareMarkets, keyOf, names, variantOf, decide, bid, goalOf, sample, writeSamples, DAY } from './resale.js';
 import { inspect, coverage } from './vision.js';
 import { getSelect, getPriceFilter, priceCap, getMode } from './settings.js';
 import { recognize, tagsOf } from './filters.js';
@@ -118,7 +119,7 @@ export async function analyse(env, original, ad, now, previous = null, additiona
   state.key = keyOf(state.faults);
   if (state.faults.includes('other')) reasons.push('не уточнён тип дефекта');
   if (!variantOf(item.model, item.storage)) reasons.push('не определена точная версия или память');
-  const markets = await quotes(env.DB, item, state, rate, now);
+  const { markets, uaRows } = await compareMarkets(env.DB, item, state, rate, now);
   const decision = classify(item, sel, cap, offer, markets, reasons);
   const updated = sample('DE', item.id, item.model, item.storage, text, item.price, item.url, now, state);
   if (updated && ad) await writeSamples(env.DB, [updated]).run();
@@ -137,7 +138,7 @@ export async function analyse(env, original, ad, now, previous = null, additiona
     reasons: [...new Set(reasons)],
     at: now,
   };
-  report.forecast = await forecast(env, report, now, null, { rate, sel, filter });
+  report.forecast = await forecast(env, report, now, null, { rate, sel, filter, uaRows });
   alignOffer(report);
   report.conditionRank = reportRank(report);
   return report;
@@ -153,7 +154,7 @@ export function marketLines(report) {
       continue;
     }
     lines.push(
-      flag[country] +
+      (country === 'UA' ? (f.olx?.used ? 'Прогноз по OLX · ' : 'Предварительно · ') : '') + flag[country] +
         ' <b>' +
         (country === 'DE' ? 'Германия' : 'Украина') +
         ' ≈ ' +
@@ -170,6 +171,7 @@ export function marketLines(report) {
     if (q.notes.length) lines.push('Поправки ≈ ' + esc(q.notes.join(', ')));
     if (!q.unsafe && f.offer) lines.push('При покупке за ' + f.offer + ' € → ' + signed(q.net - f.offer));
   }
+  lines.push(...olxLines(report));
   return lines;
 }
 
@@ -265,7 +267,7 @@ export async function refreshReport(env, report, live = null) {
   const { item, state } = report;
   const [sel, filter, rate] = await Promise.all([getSelect(env), getPriceFilter(env), eurRate(env)]);
   const now = Date.now();
-  const markets = await quotes(env.DB, item, state, rate, now, live?.partial ? null : live?.samples);
+  const { markets, uaRows } = await compareMarkets(env.DB, item, state, rate, now, live?.partial ? null : live?.samples);
   const reasons = report.reasons.filter(
     (r) => !['нет пяти сопоставимых предложений', 'большой разброс цен', 'мало аналогов с такой батареей'].includes(r),
   );
@@ -275,7 +277,7 @@ export async function refreshReport(env, report, live = null) {
   if (['deal', 'haggle'].includes(decision.cls) && (decision.cls !== report.decision.cls || reasons.length))
     decision.cls = 'review';
   const current = { ...report, markets, decision, reasons };
-  current.forecast = await forecast(env, current, now, live, { rate, sel, filter });
+  current.forecast = await forecast(env, current, now, live, { rate, sel, filter, uaRows });
   alignOffer(current);
   return current;
 }

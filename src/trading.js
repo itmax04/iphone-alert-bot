@@ -292,7 +292,6 @@ export async function liveReport(env, report, data) {
           ]
         : []),
       ...marketLines(refreshed),
-      refs(refreshed.markets.UA),
       'Цены предложений. Фактические сделки могут отличаться.',
     ].join('\n'),
   );

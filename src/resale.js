@@ -25,23 +25,30 @@ export const names = {
 };
 export const keyOf = (faults) => [...new Set(faults)].sort().join('+') || 'ok';
 export const variantOf = (model, variant) => variant || (/^Apple Watch Ultra/.test(model) ? '*' : null);
+const uaDamage = '(?:тріщин|трещин|подряпин|царапин|скол|дефект|пошкоджен|поврежден)\\p{L}*';
+const uaNoDamage = new RegExp(
+  '(?<!\\p{L})(?:без|немає|нет|не)\\s+' + uaDamage + '(?:\\s+(?:та|і|и|або|или)\\s+' + uaDamage + ')*',
+  'gu',
+);
+const deDamage = '(?:(?:sichtbare|tiefe|starke)\\w*\\s+)?(?:kratzer|delle|macke|wasserschaden|beschädigung)\\w*';
+const deNoDamage = new RegExp('(?:kein\\w*|ohne)\\s+' + deDamage + '(?:\\s+(?:oder|und)\\s+' + deDamage + ')*', 'g');
+const uaHealth = /(?:акб|акк?умулятор|батаре[яїи]|ємність|емкость|здоров[’'ь])[^\d]{0,15}(\d{2,3})\s*%/;
+const charge = /заряд(?:у|ж\p{L}*|к\p{L}*)?(?!\p{L})[^%.,;\n]{0,26}?\d{1,3}\s*%/gu;
 export function profile(text, health = null) {
   const t = String(text || '')
     .toLowerCase()
     .slice(0, 6000);
-  const battery =
+  const capacityText = t.replace(charge, ' ');
+  const figure =
     health ??
-    (isHealthFigure(t)
-      ? (batteryOf(t) ?? Number(t.match(/(?:акб|батаре[яїи]|ємність|емкость|здоров[’'ь])[^\d]{0,15}(\d{2,3})\s*%/)?.[1])) || null
-      : null);
+    (isHealthFigure(capacityText) ? (batteryOf(capacityText) ?? Number(capacityText.match(uaHealth)?.[1])) : null);
+  const battery = figure >= 40 && figure <= 100 ? figure : null;
   const allFaults = new Set();
   if (battery && battery < 80) allFaults.add('battery');
   const clean = t
-    .replace(/(?:без|немає|нет|не)\s+(?:тріщин|трещин|розбит|разбит|подряпин|царапин|скол|дефект)[а-яіїє]*/gu, '')
-    .replace(
-      /(?:kein\w*|ohne)\s+(?:(?:sichtbare|tiefe|starke)\w*\s+)?(?:kratzer|delle|macke|wasserschaden|beschädigung)\w*/g,
-      '',
-    );
+    .replace(/(?<!\p{L})не\s+(?:розбит|разбит|заблок)\p{L}*/gu, ' ')
+    .replace(uaNoDamage, ' ')
+    .replace(deNoDamage, ' ');
   for (const part of clean.split(/[.,;!\n]/)) {
     const faults = new Set(defectsOf(part));
     if (faults.delete('face')) {
@@ -77,17 +84,18 @@ export function profile(text, health = null) {
       if (/scharnier/.test(part)) faults.add('hinges');
       if (/ladebuchse|anschluss/.test(part)) faults.add('port');
     }
-    if (!faults.size && tagsOf({ title: '', description: part }, {}).some((x) => x.startsWith('🔧'))) faults.add('other');
+    if (!faults.size && tagsOf({ title: '', description: part }, {}).some((x) => x.startsWith('🔧')))
+      faults.add('other');
     for (const f of faults) allFaults.add(f);
   }
   const faults = allFaults;
   const blocked = Boolean(
     lockWarning(t) ||
       /bypass|на запчаст|на розбір|на разбор|не включа|не вмика|заблок|frp lock|icloud[- ]?lock|айклауд|no power|geht nicht an|ersatzteilspender/.test(
-        t,
+        clean,
       ),
   );
-  return { key: keyOf(faults), faults: [...faults], health: battery >= 40 && battery <= 100 ? battery : null, blocked };
+  return { key: keyOf(faults), faults: [...faults], health: battery, blocked };
 }
 
 export function sample(country, ad, model, variant, text, price, url, now, condition = profile(text)) {
@@ -111,16 +119,25 @@ export function writeSamples(db, rows) {
 }
 
 const quantile = (arr, q) => arr[Math.floor((arr.length - 1) * q)];
+// Близкие АКБ имеют приоритет только при достаточном числе цен после очистки.
+export function comparablePrices(rows, health) {
+  const clean = (group) => {
+    const sorted = [...group].sort((a, b) => a.price - b.price);
+    if (!sorted.length) return [];
+    const median = quantile(sorted, 0.5).price;
+    return sorted.filter((r) => r.price >= median * 0.5 && r.price <= median * 1.8);
+  };
+  if (health != null) {
+    const near = clean(rows.filter((r) => r.health != null && Math.abs(health - r.health) <= 5));
+    if (near.length >= MIN_OFFERS) return { clean: near, same: true };
+  }
+  return { clean: clean(rows), same: health == null };
+}
 export function quote(rows, country, rate, health, now = Date.now()) {
   const ua = country === 'UA';
   if (ua && (!(rate?.uahPerEur > 0) || !(rate.fetchedAt <= now && now - rate.fetchedAt <= DAY))) return null;
   const recent = rows.filter((r) => r.seen <= now && now - r.seen <= (ua ? 4 : 14) * DAY && r.price > 0);
-  const matched = recent.filter((r) => health == null || (r.health != null && Math.abs(health - r.health) <= 5));
-  const same = matched.length >= MIN_OFFERS;
-  const sorted = (same ? matched : recent).sort((a, b) => a.price - b.price);
-  if (sorted.length < MIN_OFFERS) return null;
-  const median = quantile(sorted, 0.5).price;
-  const clean = sorted.filter((r) => r.price >= median * 0.5 && r.price <= median * 1.8);
+  const { clean, same } = comparablePrices(recent, health);
   if (clean.length < MIN_OFFERS) return null;
   const prices = clean.map((r) => r.price);
   const p25 = quantile(prices, 0.25);
@@ -143,25 +160,80 @@ export function quote(rows, country, rate, health, now = Date.now()) {
   };
 }
 
-export async function quotes(db, item, state, rate, now, freshUA = null) {
+const olxUrl = /^https:\/\/www\.olx\.ua\/[^\s"<>\\]+$/;
+// Исключаем чужие дефекты до LIMIT и ищем по всем полям индекса sample_match.
+// При множественных повреждениях ограничиваем число комбинаций.
+function comparableKeys(state) {
+  const parts = [...new Set(state.faults)].filter((k) => k !== 'other' && Object.hasOwn(names, k)).sort();
+  if (parts.length > 6) return ['ok', ...parts, keyOf(parts)];
+  const keys = ['ok'];
+  for (const part of parts) keys.push(...keys.map((k) => (k === 'ok' ? part : k + '+' + part)));
+  return keys;
+}
+
+export async function compareMarkets(db, item, state, rate, now, freshUA = null) {
   const variant = variantOf(item.model, item.storage);
   const markets = { DE: null, UA: null };
-  if (!variant || state.blocked || state.faults.includes('other')) return markets;
-  for (const country of ['DE', 'UA']) {
-    const rows =
-      country === 'UA' && freshUA
-        ? freshUA.filter((r) => r[4] === state.key).map((r) => ({ health: r[5], price: r[6], url: r[7], seen: r[8] }))
-        : (
-            await db
-              .prepare(
-                `SELECT health,price,url,seen FROM samples WHERE country=? AND model=? AND variant=? AND faults=? AND seen>=? AND ad<>? ORDER BY seen DESC LIMIT 120`,
-              )
-              .bind(country, item.model, variant, state.key, now - (country === 'UA' ? 4 : 14) * DAY, item.id)
-              .all()
-          ).results;
-    markets[country] = quote(rows, country, rate, state.health, now);
+  const uaRows = [];
+  if (!variant || state.blocked) return { markets, uaRows };
+  const known = !state.faults.includes('other');
+  if (known) {
+    const de = await db
+      .prepare(
+        `SELECT health,price,url,seen FROM samples WHERE country='DE' AND model=? AND variant=? AND faults=?
+       AND seen>=? AND ad<>? ORDER BY seen DESC LIMIT 120`,
+      )
+      .bind(item.model, variant, state.key, now - 14 * DAY, item.id)
+      .all();
+    markets.DE = quote(de.results, 'DE', rate, state.health, now);
   }
-  return markets;
+  const keys = comparableKeys(state);
+  const rows = freshUA
+    ? freshUA
+        .filter((r) => r[0] === 'UA' && r[2] === item.model && r[3] === variant && keys.includes(r[4]))
+        .map((r) => ({ ad: r[1], faults: r[4], health: r[5], price: r[6], url: r[7], seen: r[8] }))
+    : (
+        await db
+          .prepare(
+            `SELECT ad,faults,health,price,url,seen FROM samples WHERE country='UA' AND model=? AND variant=?
+             AND faults IN (SELECT value FROM json_each(?)) AND seen BETWEEN ? AND ?
+             ORDER BY (faults=?) DESC, seen DESC, ad LIMIT 120`,
+          )
+          .bind(item.model, variant, JSON.stringify(keys), now - 4 * DAY, now, state.key)
+          .all()
+      ).results;
+  const ids = new Set(),
+    links = new Set();
+  for (const row of rows) {
+    if (
+      row.seen > now ||
+      row.seen < now - 4 * DAY ||
+      !Number.isFinite(row.seen) ||
+      !(row.price > 0) ||
+      !Number.isFinite(row.price) ||
+      !olxUrl.test(row.url) ||
+      !row.ad
+    )
+      continue;
+    const link = row.url.split(/[?#]/)[0];
+    if (ids.has(String(row.ad)) || links.has(link)) continue;
+    ids.add(String(row.ad));
+    links.add(link);
+    uaRows.push({ ...row, url: link, health: row.health >= 40 && row.health <= 100 ? row.health : null });
+  }
+  if (known)
+    markets.UA = quote(
+      uaRows.filter((r) => r.faults === state.key),
+      'UA',
+      rate,
+      state.health,
+      now,
+    );
+  return { markets, uaRows };
+}
+
+export async function quotes(...args) {
+  return (await compareMarkets(...args)).markets;
 }
 export function bid(item, sel, now) {
   const pct = Math.min(sel.haggle, haggleOf(item, now).percent);
