@@ -56,7 +56,16 @@ for (const text of [
   'Bildschirm ersetzt',
   'Displaywechsel wurde durchgeführt',
   'Neues Display verbaut',
-  'Display wurde gegen ein originales Apple Display ausgetauscht',
+  'Display wurde gegen ein nicht originales Display ausgetauscht',
+  'Original Display wurde ersetzt',
+  'Display wurde getauscht, Original Akku',
+  'Display wurde getauscht, mit original verschlossener Verpackung.',
+  'Display getauscht, mit Original-Rechnung.',
+  'Display getauscht, Original Rechnung vorhanden.',
+  'Display wurde ausgetauscht, Originalverpackung dabei',
+  'Display gegen ein Original getauscht. Face ID defekt',
+  'Display durch ein Original ersetzt. Display hat grüne Streifen.',
+  'Display wurde getauscht (kein Original)',
   'nicht originales Display',
   'Frontkamera funktioniert nicht',
   'Hauptkamera fokussiert nicht',
@@ -102,6 +111,14 @@ for (const text of [
   'Displayschutzglas gerissen.',
   'Displayfolie beschädigt',
   'Panzerglas hat einen Riss, Display ist heil',
+  'Display wurde gegen ein originales Apple Display ausgetauscht',
+  'Display durch ein Original ersetzt',
+  'Display wurde getauscht (Original Apple)',
+  'Displaywechsel mit Originalteil',
+  'Original Apple Display verbaut',
+  'Neues Original Display mit eigener Seriennummer wurde erneuert',
+  'Display wurde durch ein original Samsung Display ersetzt',
+  'Display wurde getauscht. Das neue Display ist original.',
   'Display nie getauscht',
   'Display ist original, nur Akku wurde getauscht',
   'Display hat Kratzer und die Rückseite ist gesprungen',
@@ -150,4 +167,10 @@ const negotiated = {
 };
 assert.equal(alertTerms(negotiated).profit, 100);
 reject({ ...negotiated, ad: { description: 'Display gesprungen' } });
+const original = byText('Display wurde gegen ein originales Apple Display ausgetauscht.');
+allow({ ...original, vision: byPhoto('display', 'Дисплей заменён').vision });
+reject({ ...original, vision: byPhoto('display', 'Установлен неоригинальный дисплей').vision });
+reject({ ...original, vision: byPhoto('display', 'Вертикальные полосы').vision });
+reject({ ...original, vision: byPhoto('display', 'Дисплей заменён на копию').vision });
+reject({ ...original, vision: byPhoto('display', 'Установлен аналог').vision });
 console.log('PASS major repair filter, negation, cosmetic wear, photos, price and haggle');

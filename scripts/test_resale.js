@@ -375,6 +375,12 @@ await processOne(env, Date.now() + 3000);
 assert.match(saved('ka:10011').repair, /Face ID/);
 assert.equal(messages.length, initial + 1);
 assert.equal(sql.prepare('SELECT sum(sent) n FROM stats').get().n, priorSent + 1);
+const genuine = await checkRepair(10012, 'Display wurde gegen ein originales Apple Display ausgetauscht.', 'Лёгкая царапина');
+assert.equal(genuine.repair, null);
+assert.equal(genuine.originalDisplay, true);
+assert.ok(genuine.alert.risk >= 1);
+assert.equal(messages.length, initial + 2);
+assert.match(messages.at(-1).rich_message.html, /По словам продавца, дисплей заменён на оригинальный/);
 fullDescription = 'Gebraucht.';
 
 await saveMode(env, 'watch');

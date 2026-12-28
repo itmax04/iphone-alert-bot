@@ -22,7 +22,49 @@ const speculative = /\b(?:falls|eventuell|evtl|vielleicht|vermutlich|möglicherw
 const split =
   /[.!?;,\n•|()]+|\s+(?:aber|jedoch|allerdings|sonst|dafür|nur der|nur die|nur das|trotz|außer)\s+|\s+und\s+(?=(?:die |der |das )?(?:rück|akku|batterie|gehäuse|rahmen|kamera|face[ -]?id|display|bildschirm))/;
 
-function textReason(text) {
+// Слово original должно описывать установленный экран, не снятую деталь,
+// коробку или аккумулятор. Используем только слова продавца, не перевод ИИ.
+const originalPart =
+  /\boriginal(?:e[rmns]?)?[ -]?(?:(?:apple|samsung|google|oled|lcd)[ -]?){0,2}(?:display|bildschirm|screen|ersatzteil|teil)\b/;
+const explicitCopy = /\b(?:kein\w*|nicht|non|not)[ -]+original|nachbau|aftermarket|kopie|nicht von apple|fake/;
+const installed =
+  /(?:aus)?getauscht|gewechselt|ersetzt|erneuert|verbaut|eingebaut|eingesetzt|replaced|installed|(?:display|bildschirm)[ -]?(?:wechsel|tausch)/;
+const originalObject = /(?:durch|gegen|mit|auf|with) (?:ein\w* )?(?:neu\w* )?original(?=$|[),]| (?:getauscht|ausgetauscht|ersetzt|gewechselt|verbaut|von apple)\b)/;
+const unrelated =
+  /original(?:e[rmns]?)?[ -]?(?:apple )?(?:akku|batterie|karton|ladegerät|verpackung|zubehör|kabel|hülle|box|ovp|rückglas|kamera|netzteil)/g;
+function sellerText({ item, ad }) {
+  return [item.title, ad?.title, ad?.description || item.description].join('\n').toLowerCase();
+}
+export function originalReplacement(report) {
+  const text = sellerText(report);
+  if (!installed.test(text)) return false;
+  const lines = text.replace(unrelated, ' ').split(/[.!?;\n]/);
+  let claimed = false;
+  for (const line of lines) {
+    const s = line.replace(/\s+/g, ' ').trim();
+    if (!screen.test(s)) continue;
+    if (explicitCopy.test(s)) return false;
+    if (speculative.test(s) || /\b(?:nie|niemals|nicht|muss|müsste|sollte)\b/.test(s) || protector.test(s)) continue;
+    if (/(?:neue[rs]?|eingebaute[rs]?|ausgetauschte[rs]?) (?:display|bildschirm) ist (?:ein )?original\b/.test(s))
+      claimed = true;
+    const action = s.match(installed);
+    if (!action) continue;
+    const after = s.slice(action.index + action[0].length);
+    // «Originaldisplay wurde ersetzt» описывает старую деталь.
+    if (
+      originalObject.test(s) ||
+      (originalPart.test(s) && /(?:durch|gegen|mit|auf|with) (?:ein\w* )?(?:neu\w* )?original/.test(s)) ||
+      originalPart.test(after) ||
+      /^\s*[(,:–-]?\s*original(?: (?:apple|samsung|google))?(?=$|[),])/.test(after) ||
+      /(?:display|bildschirm) (?:wurde )?original (?:getauscht|gewechselt|erneuert|ersetzt)/.test(s) ||
+      (originalPart.test(s) && /\bneu\w* original|verbaut|eingebaut|eingesetzt|installed/.test(s))
+    )
+      claimed = true;
+  }
+  return claimed;
+}
+
+function textReason(text, original) {
   const normalized = text
     .toLowerCase()
     .replace(/(display|bildschirm|mainboard|kamera|faceid)[ -]?(wechsel|tausch|schaden|defekt|bruch|riss)\b/g, '$1 $2')
@@ -50,7 +92,7 @@ function textReason(text) {
     if (protector.test(s)) continue;
     if (screen.test(s)) {
       if (
-        (damaged(s, replaced) && !/\b(?:akku|batterie|rückglas|rückseite)\b/.test(s)) ||
+        (!original && damaged(s, replaced) && !/\b(?:akku|batterie|rückglas|rückseite)\b/.test(s)) ||
         /nicht original\w* (?:display|bildschirm)|(?:display|bildschirm) (?:ist )?nicht original/.test(s)
       )
         return 'замена дисплея';
@@ -72,21 +114,22 @@ const minor =
 const majorScreen =
   /разбит|раскол|паутин|полос|выгор|пиксел|не работа|не реагир|мерца|теч[её]т матриц|(?:ч[её]рн|т[её]мн)\p{L}* пятн|сильн\p{L}* поврежд/u;
 const newScreen = /замен[её]н|замена дисплея|неоригинальн|не оригинальн|неизвестн\p{L}* (?:деталь|диспле)/u;
-function photoReason({ certain, part, note }) {
+function photoReason({ certain, part, note }, original = false) {
   if (!certain) return null;
-  const text = note.toLowerCase()
+  const text = note
+    .toLowerCase()
     .replace(/(возможно|вероятно|предположительно|похоже),\s*/g, '$1 ')
     // «Защитное стекло повреждено, трещина в углу» — один предмет.
     .replace(/(защитн[^,;.!\n]*|пл[её]нк[^,;.!\n]*),\s*(?=трещин(?![^,;.!\n]*(?:экран|диспле)))/g, '$1 ');
   for (const s of text.split(/[,;.!\n]| но | при этом /)) {
     if (!s.trim() || minor.test(s)) continue;
-    const reason = photoPart(part, s);
+    const reason = photoPart(part, s, original);
     if (reason) return reason;
   }
   return null;
 }
 
-function photoPart(part, s) {
+function photoPart(part, s, original) {
   if (
     part === 'water' &&
     /влаг|залити|вод(?:ой|[аыеу])|окисл|коррози|жидкост/.test(s) &&
@@ -94,7 +137,9 @@ function photoPart(part, s) {
   )
     return 'следы залития';
   if (part === 'display' || (part === 'other' && /экран|диспле|матриц/.test(s))) {
-    if (newScreen.test(s)) return 'замена дисплея';
+    if (/неоригинальн|не оригинальн|неизвестн\p{L}* (?:деталь|диспле)|копи[яюи]|аналог(?:овый)?(?!\p{L})/u.test(s))
+      return 'неоригинальный дисплей';
+    if (!original && newScreen.test(s)) return 'замена дисплея';
     if ((majorScreen.test(s) || /трещин/.test(s)) && !/задн|крышк|камер/.test(s)) return 'повреждение дисплея';
   }
   if ((part === 'camera' || /камер/.test(s)) && /разбит|трещин|не работа|не фокус|раскол|отсутствует объектив/.test(s))
@@ -111,13 +156,13 @@ export function issuePart(issue) {
   return /царап|пот[её]рт|мелк.{0,8}скол|небольш.{0,8}скол/i.test(issue.note) ? 'scratches' : issue.part;
 }
 
-export function repairReason({ item, ad, vision }) {
-  const text = [item.title, ad?.title, ad?.description || item.description].join('\n');
-  const reason = textReason(text);
+export function repairReason(report, original = originalReplacement(report)) {
+  const { vision } = report;
+  const reason = textReason(sellerText(report), original);
   if (reason) return 'По описанию — ' + reason;
   for (const p of vision?.photos || []) {
     for (const issue of p.issues) {
-      const cause = photoReason(issue);
+      const cause = photoReason(issue, original);
       if (cause) return 'Фото №' + p.n + ' — ' + cause;
     }
   }

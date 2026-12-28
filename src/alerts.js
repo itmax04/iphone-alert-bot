@@ -50,7 +50,7 @@ export function riskLevel(report, terms) {
   if (sellerWeight < 0 || mailOnly || ad?.reserved || !ad?.price || v.error || !v.total || v.photos.length !== v.total ||
       reasons.some(r => serious.test(r)) || state.faults.some(p => ['water', 'other', 'display', 'face'].includes(p))) return 2;
   const market = terms && report.markets[terms.country];
-  if (!market?.healthMatch || market.wide || report.forecast.markets[terms.country].confidence !== 'средняя' ||
+  if (report.originalDisplay || !market?.healthMatch || market.wide || report.forecast.markets[terms.country].confidence !== 'средняя' ||
       reasons.length || state.faults.length || v.conflict || v.photos.some(p => p.issues.length || !p.clear)) return 1;
   return 0;
 }

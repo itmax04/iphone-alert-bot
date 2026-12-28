@@ -1,7 +1,7 @@
 import { alertTerms, alignOffer, riskLevel, riskLabel } from './alerts.js';
 export { alertTerms } from './alerts.js';
 import { conditionRank, reportRank, priorityLabel } from './priority.js';
-import { repairReason, issuePart } from './repair.js';
+import { repairReason, issuePart, originalReplacement } from './repair.js';
 import { olxLines } from './olx-comparison.js';
 import { forecast } from './forecast.js';
 import { profile, compareMarkets, keyOf, names, variantOf, decide, bid, goalOf, sample, writeSamples, DAY } from './resale.js';
@@ -143,7 +143,8 @@ export async function analyse(env, original, ad, now, previous = null, additiona
     reasons: [...new Set(reasons)],
     at: now,
   };
-  report.repair = repairReason(report);
+  report.originalDisplay = originalReplacement(report);
+  report.repair = repairReason(report, report.originalDisplay);
   report.forecast = await forecast(env, report, now, null, { rate, sel, filter, uaRows });
   alignOffer(report);
   report.conditionRank = reportRank(report);
@@ -205,6 +206,7 @@ export function reportParts(report) {
     if (q.confidence === 'низкая') lines.push('Предварительный расчёт · ' + esc(q.source) + '. Проверьте цену продажи.');
     if (risk >= 2) lines.push('Сначала проверьте устройство и продавца лично. Не вносите предоплату.');
   }
+  if (report.originalDisplay) lines.push('⚠️ По словам продавца, дисплей заменён на оригинальный. Проверьте историю деталей и чек.');
   if (report.repair) lines.push('🔧 Вне рассылки. ' + esc(report.repair));
   const rank = reportRank(report);
   if (!risk && rank <= 3) lines.push(priorityLabel(rank, state.health) + 'приоритет по состоянию');
@@ -290,7 +292,8 @@ export async function refreshReport(env, report, live = null) {
   if (now - report.at > DAY) reasons.push('цена покупки и наличие требуют повторной проверки');
   if (['deal', 'haggle'].includes(decision.cls) && (decision.cls !== report.decision.cls || reasons.length))
     decision.cls = 'review';
-  const current = { ...report, markets, decision, reasons, repair: repairReason(report) };
+  const originalDisplay = originalReplacement(report);
+  const current = { ...report, markets, decision, reasons, originalDisplay, repair: repairReason(report, originalDisplay) };
   current.forecast = await forecast(env, current, now, live, { rate, sel, filter, uaRows });
   alignOffer(current);
   return current;
