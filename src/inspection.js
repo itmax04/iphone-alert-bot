@@ -88,7 +88,7 @@ export async function analyse(env, original, ad, now, previous = null, additiona
     reasons.push('модель или версия не совпадает');
   else item.storage ||= rec.variant;
   const cap = priceCap(filter, item.model, item.feed.split('-')[0]);
-  const offer = bid(item, sel, now);
+  const offer = bid(item, sel, now, ad?.title);
   if ((filter.min != null && item.price < filter.min) || (cap != null && offer > cap)) return null;
   const text = item.title + '\n' + (ad?.title || '') + '\n' + item.description;
   const state = profile(text);
@@ -182,6 +182,14 @@ export function marketLines(report) {
   return lines;
 }
 
+export function offerNote(f) {
+  const q = f.markets[f.offerCountry];
+  if (!q) return '';
+  const market = q.country === 'UA' ? 'Украина' : 'Германия';
+  const label = q.confidence === 'низкая' ? 'Условный расчёт' : 'Расчёт';
+  return label + ' · ' + market + ' · ' + signed(q.net - f.offer) + ' после расходов.';
+}
+
 export function reportParts(report) {
   const { item, ad, vision: v, decision: d, state, reasons } = report;
   const terms = alertTerms(report);
@@ -196,7 +204,8 @@ export function reportParts(report) {
     ? riskLabel(risk) +
       (haggle ? ' · 🤝 Только после торга до ' + terms.price + ' €' : ' · По текущей цене') +
       (risk ? ' · Нужна проверка' : '')
-    : 'На проверку · ' + (d.cls === 'low' ? 'ниже цели' : 'нет подходящего расчёта');
+    : d.cls === 'low' && report.forecast.offer ? '🟡 Проверить условия торга'
+      : 'На проверку · ' + (d.cls === 'low' ? 'ниже цели' : 'нет подходящего расчёта');
   const lines = ['📍 ' + esc(item.location) + ' · цель ' + d.goal + ' €' + (d.extra ? ' · дорога −' + d.extra + ' €' : '')];
   if (terms) {
     const mark = terms.profit >= 150 && !risk ? '💎 ' : '';
@@ -245,7 +254,10 @@ export function reportParts(report) {
   lines.push(
     'Оценка по объявлениям с торгом 5% или 10% при быстрой продаже. Поправки условные. Подозрения не вычтены. Проверьте функции и блокировки.',
   );
-  if (report.forecast.offer) lines.push('🤝 Предложить ' + report.forecast.offer + ' € · текст по кнопке «Продавцу и торг».');
+  if (report.forecast.offer) {
+    if (d.cls === 'low') lines.push('Строгий отбор не пройден. Проверьте цену продажи и возможность скидки.');
+    lines.push('🤝 Предложить ' + report.forecast.offer + ' €. ' + offerNote(report.forecast));
+  }
   if (report.seller) lines.push(esc(report.seller));
   if (ad?.description) lines.push(...descriptionBlocks({ de: truncate(ad.description, 380), ru: v.summary }));
   return {
@@ -288,7 +300,7 @@ export async function refreshReport(env, report, live = null) {
     (r) => !['нет пяти сопоставимых предложений', 'большой разброс цен', 'мало аналогов с такой батареей'].includes(r),
   );
   const cap = priceCap(filter, item.model, item.feed.split('-')[0]);
-  const decision = classify(item, sel, cap, bid(item, sel, now), markets, reasons);
+  const decision = classify(item, sel, cap, bid(item, sel, now, report.ad?.title), markets, reasons);
   if (now - report.at > DAY) reasons.push('цена покупки и наличие требуют повторной проверки');
   if (['deal', 'haggle'].includes(decision.cls) && (decision.cls !== report.decision.cls || reasons.length))
     decision.cls = 'review';

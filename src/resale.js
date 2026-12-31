@@ -1,7 +1,7 @@
 // Строгий расчёт по сопоставимым предложениям. Оба рынка независимы.
 import { defectsOf, lockWarning, isHealthFigure } from './defects.js';
 import { batteryOf, tagsOf } from './filters.js';
-import { haggleOf } from './select.js';
+import { FIXED_RE, haggleOf } from './select.js';
 import { MIN_OFFERS, FIXED_COSTS_EUR } from './scenarios.js';
 
 export const DAY = 86400000;
@@ -23,6 +23,8 @@ export const names = {
   water: 'следы влаги',
   other: 'неуточнённый дефект',
 };
+export const unsafeForOffer = ({ state, reasons }) =>
+  state.blocked || reasons.some((r) => /модель или версия не совпадает|объём памяти расходится/.test(r));
 export const keyOf = (faults) => [...new Set(faults)].sort().join('+') || 'ok';
 export const variantOf = (model, variant) => variant || (/^Apple Watch Ultra/.test(model) ? '*' : null);
 const uaDamage = '(?:тріщин|трещин|подряпин|царапин|скол|дефект|пошкоджен|поврежден)\\p{L}*';
@@ -235,9 +237,14 @@ export async function compareMarkets(db, item, state, rate, now, freshUA = null)
 export async function quotes(...args) {
   return (await compareMarkets(...args)).markets;
 }
-export function bid(item, sel, now) {
+export function bid(item, sel, now, pageTitle = '') {
+  if (pageTitle && FIXED_RE.test(pageTitle)) return item.price;
   const pct = Math.min(sel.haggle, haggleOf(item, now).percent);
   return pct > 0 ? Math.ceil((item.price * (100 - pct)) / 500) * 5 : item.price;
+}
+// Доли считаем в целых процентах: 1100 / 1.1 даёт 999.999… вместо 1000.
+export function purchaseLimit(net, goal, percent, cap) {
+  return Math.floor(Math.min(net - goal, (net * 100) / (100 + percent), cap ?? Infinity));
 }
 export function decide({ price, goal, cap, offer, markets, reasons, percent = 0, extra = 0 }) {
   const candidates = Object.values(markets)
@@ -245,10 +252,10 @@ export function decide({ price, goal, cap, offer, markets, reasons, percent = 0,
     .sort((a, b) => b.net - a.net);
   const best =
     candidates.find(
-      (q) => !q.wide && q.healthMatch && q.net - extra - offer >= goal && q.net - extra >= offer * (1 + percent / 100),
+      (q) => !q.wide && q.healthMatch && offer <= purchaseLimit(q.net - extra, goal, percent, cap),
     ) ?? candidates[0];
   const limit = best
-    ? Math.floor(Math.min(best.net - extra - goal, (best.net - extra) / (1 + percent / 100), cap ?? Infinity))
+    ? purchaseLimit(best.net - extra, goal, percent, cap)
     : null;
   const marginEur = best ? Math.floor(best.net - extra - price) : null;
   let cls = 'review';

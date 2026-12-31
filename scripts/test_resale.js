@@ -1,6 +1,6 @@
 import { cardLines, richHtml } from '../src/card.js';
 import assert from 'node:assert/strict';
-import { profile, decide, quote, thresholds } from '../src/resale.js';
+import { bid, profile, decide, quote, thresholds } from '../src/resale.js';
 const now = Date.now();
 const rows = [390, 400, 410, 420, 430, 440].map((price, i) => ({
   price,
@@ -435,3 +435,22 @@ await assert.rejects(batch(gallery[0]), /photo/);
 await assert.rejects(batch(upload), /file/);
 assert.equal(redirects, 2);
 console.log('PASS Workers photo fetch and redirect rejection');
+
+for (const t of ['Екран без пошкоджень', 'без подряпин та тріщин', 'keine Kratzer oder Dellen', 'Заряд батареї 50%', 'Akku 20%'])
+  assert.equal(profile(t).key, 'ok', t);
+assert.equal(profile('Екран без пошкоджень, розбита задня кришка').key, 'back');
+assert.equal(profile('Акумулятор 87%').health, 87);
+assert.equal(profile('Заряд батареї 50%').health, null);
+assert.equal(profile('не заблокований').blocked, false);
+assert.equal(profile('заблокований').blocked, true);
+assert.equal(profile('не вмикається').blocked, true);
+const wrong = { ...uaOffers[0], params: [...uaOffers[0].params, { key: 'storage', value: { label: '128 ГБ' } }] };
+assert.equal(saleSamples([wrong], { ...original, storage: '128 GB' }, rate, now).length, 0);
+for (const description of ['kein VB', 'Preis ist fest', 'Preis ist fix', 'Nur FP', 'Keine Preisverhandlungen']) {
+  assert.equal(bid({ price: 500, negotiable: true, description }, { haggle: 20 }), 500, description);
+}
+const boundary = decide({ ...input, price: 1000, offer: 1000, percent: 10, markets: { DE: { ...q, net: 1100 } } });
+assert.equal(boundary.limit, 1000);
+assert.equal(boundary.cls, 'deal');
+assert.equal(bid({ price: 500, negotiable: true }, { haggle: 20 }, now, 'iPhone 15 Festpreis'), 500);
+console.log('PASS condition, conflicting OLX storage, fixed price, exact target');

@@ -2,6 +2,8 @@
 // Цена предложения — та же, что в карточке: s_offer (🤝 при показе или после ночной перепроверки «давно висят»);
 // если её нет — −10 % от цены объявления.
 
+import { unsafeForOffer } from './resale.js';
+
 const SIGNATURE = 'Maksym';
 const OFFER_DISCOUNT = 0.1; // запасной вариант: −10 %, округлено вниз до 10 €
 
@@ -134,7 +136,7 @@ export function inspectionDrafts(report, forecast) {
   questions.push('Wurde etwas repariert oder ausgetauscht? Wäre ein Funktionstest bei Abholung möglich?');
   const close = 'Vielen Dank und viele Grüße\n' + SIGNATURE;
   const ask = [...questions, close].join('\n');
-  if (!forecast.allowHaggle || forecast.fixed || state.blocked || Object.values(forecast.markets).some(q=>q.unsafe))
+  if (!forecast.allowHaggle || forecast.fixed || unsafeForOffer(report))
     return { ask, negotiation:null };
   if (!reasons.length) reasons.push('Bei einer persönlichen Abholung hätten Sie keinen Aufwand mit Verpackung und Versand.');
   const request = forecast.offer

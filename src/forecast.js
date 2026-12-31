@@ -1,7 +1,7 @@
 // Оценки для карточки и порога рассылки. Риск оценивается отдельно.
 import { eurRate, getSellTable, priceData } from './market.js';
 import { getSelect, getPriceFilter, priceCap } from './settings.js';
-import { DAY, names, variantOf } from './resale.js';
+import { DAY, names, purchaseLimit, unsafeForOffer, variantOf } from './resale.js';
 import { batteryWear, olxGuide } from './olx-comparison.js';
 import { FIXED_COSTS_EUR, MIN_OFFERS, sellPriceUah } from './scenarios.js';
 import { FIXED_RE } from './select.js';
@@ -96,9 +96,8 @@ function projected(country, base, report, cuts, fx, cap, percent) {
   const gross = anchor && !applied.length ? Math.floor((anchor * 0.95) / (ua ? fx : 1)) : Math.floor(value * 0.95);
   const fast = anchor && !applied.length ? Math.floor((anchor * 0.9) / (ua ? fx : 1)) : Math.floor(value * 0.9);
   const net = gross - fee - trip;
-  const unsafe =
-    state.blocked || report.reasons.some((r) => /модель или версия не совпадает|объём памяти расходится/.test(r));
-  const limit = Math.floor(Math.min(net - goal, net / (1 + percent / 100), cap ?? Infinity));
+  const unsafe = unsafeForOffer(report);
+  const limit = purchaseLimit(net, goal, percent, cap);
   const reliable =
     exact &&
     exact.healthMatch &&
@@ -210,14 +209,16 @@ export async function forecast(env, report, now = Date.now(), live = null, conte
     .filter((n) => n > 0);
   const limit = limits.length ? Math.max(...limits) : null;
   const text = [item.title, item.description, report.ad?.title].join(' ');
-  const fixed =
-    FIXED_RE.test(text) ||
-    /\b(?:kein(?:e[ns]?)? (?:vb|verhandlung(?:sspielraum)?|preisnachlass)|nicht verhandelbar|preis (?:ist )?fest|festpreis|fixpreis|nur fp|kein handeln)\b/i.test(
-      text.replace(/kein(?:e[ns]?)? (?:festpreis|fixpreis)/gi, ''),
-    );
+  const fixed = FIXED_RE.test(text);
   const floor = Math.ceil((item.price * (100 - sel.haggle)) / 500) * 5;
   const target = Math.floor(Math.min(limit ?? 0, item.price * 0.95, report.decision.offer) / 5) * 5;
   const wanted = Math.max(target, floor);
   const offer = !fixed && sel.haggle > 0 && wanted > 0 && wanted < item.price && wanted <= limit ? wanted : null;
-  return { markets: result, olx: guide, offer, fixed, allowHaggle: sel.haggle > 0, limit, at: now };
+  // Если цель достижима в обеих странах, сначала показываем подтверждённые аналоги.
+  const offerCountry = offer
+    ? Object.values(result)
+        .filter((q) => q.limit >= offer)
+        .sort((a, b) => Number(b.country === report.decision.country) - Number(a.country === report.decision.country) || b.net - a.net)[0].country
+    : null;
+  return { markets: result, olx: guide, offer, offerCountry, fixed, allowHaggle: sel.haggle > 0, limit, at: now };
 }

@@ -52,7 +52,7 @@ const NEXT_KEY = `SELECT m.model, m.storage FROM market m LEFT JOIN olx o ON o.m
 
 /**
  * Один ключ за запуск. null — спрашивать нечего; { halted: true } — обход стоит до завтра.
- * До 6 запросов D1: остановка, очередь, отметка попытки, курс (раз в 12 ч ещё запись), результат.
+ * До 7 запросов D1: остановка, очередь, отметка попытки, курс (раз в 12 ч ещё запись), результат и образцы.
  */
 export async function sweepOne(env, now = Date.now()) {
   const [dayStart] = berlinDayRange(berlinDay(new Date(now)));
@@ -69,24 +69,26 @@ export async function sweepOne(env, now = Date.now()) {
     .run();
   let data;
   try {
-    data = await olxMarket({ model, strict:strict(env), storage: storage === '*' ? null : storage }, await eurRate(env));
+    data = await olxMarket({ model, strict: strict(env), storage: storage === '*' ? null : storage }, await eurRate(env));
   } catch (e) {
     const error = String(e?.message || e).slice(0, 100);
     await env.DB.prepare('UPDATE olx SET error = ? WHERE model = ? AND storage = ?').bind(error, model, storage).run();
     return { model, storage, error };
   }
-  // 403/429 хотя бы на одной странице — отказ: идёт в счёт остановки, fails не сбрасывается.
-  const error = data.refused || (data.partial ? 'partial' : null);
-  const fails = data.refused ? 'fails' : '0';
-  // Неполный ответ с малым числом объявлений не затирает прежние цены.
-  if (data.partial && data.n < MIN_OFFERS) {
-    await env.DB.prepare(`UPDATE olx SET error = ?, fails = ${fails} WHERE model = ? AND storage = ?`).bind(error, model, storage).run();
-  } else {
-    await env.DB.prepare(`UPDATE olx SET n = ?, p25 = ?, median = ?, updated_at = ?, error = ?, fails = ${fails} WHERE model = ? AND storage = ?`)
-      .bind(data.n, data.p25, data.median, now, error, model, storage)
-      .run();
+  // Даже если другая страница полна, отказ не продлевает срок жизни старых цен.
+  if (data.refused) {
+    await env.DB.prepare('UPDATE olx SET error = ? WHERE model = ? AND storage = ?').bind(data.refused, model, storage).run();
+    return { model, storage, error: data.refused };
   }
-  if (!data.partial && data.samples?.length) await writeSamples(env.DB,data.samples).run();
-  if (data.refused) return { model, storage, error };
+  if (data.partial && data.n < MIN_OFFERS) {
+    await env.DB.prepare("UPDATE olx SET error = 'partial', fails = 0 WHERE model = ? AND storage = ?").bind(model, storage).run();
+  } else {
+    const summary = env.DB.prepare(
+      'UPDATE olx SET n = ?, p25 = ?, median = ?, updated_at = ?, error = ?, fails = 0 WHERE model = ? AND storage = ?',
+    ).bind(data.n, data.p25, data.median, now, data.partial ? 'partial' : null, model, storage);
+    // Один снимок. При сбое записи образцов ключ остаётся interrupted.
+    if (!data.partial && data.samples?.length) await env.DB.batch([summary, writeSamples(env.DB, data.samples)]);
+    else await summary.run();
+  }
   return { model, storage, n: data.n, p25: data.p25, median: data.median, partial: data.partial };
 }

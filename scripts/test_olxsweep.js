@@ -118,6 +118,24 @@ sqlite.prepare("INSERT INTO olx (model, storage, n, tried_at) VALUES ('iPhone 13
 r = await sweepOne(env, night(2));
 check('отказ: причина записана, прежние цены целы', [r.error, row('iPhone 14', '128 GB')], ['HTTP 403', { ...good, tried_at: night(2), error: 'HTTP 403', fails: 1 }]);
 
+// Один отказ при шести ценах на второй странице не должен заменить успешный снимок.
+sqlite.prepare('UPDATE olx SET tried_at = 0 WHERE model = ?').run('iPhone 14');
+status = (_, offset) => offset ? 429 : 200;
+const strictEnv = { ...env, RESALE: 'strict' };
+await sweepOne(strictEnv, night(3));
+check('429: не обновляем дату и цены даже при n>=5', row('iPhone 14', '128 GB'),
+  { ...good, tried_at: night(3), error: 'HTTP 429', fails: 2 });
+check('429: образцы не пишем', one('SELECT count(*) n FROM samples').n, 0);
+sqlite.prepare("UPDATE olx SET tried_at=0 WHERE model='iPhone 14'").run();
+status = (_, offset) => offset ? 403 : 500;
+check('не теряем 403 за ошибкой первой страницы', (await sweepOne(strictEnv, night(4))).error, 'HTTP 403');
+sqlite.exec('DELETE FROM olx');
+status = () => 200;
+await sweepOne(strictEnv, night(5));
+check('обход strict записывает сопоставимые цены вместе с медианой', [
+  row('iPhone 14', '128 GB').n, one("SELECT count(*) n FROM samples WHERE country='UA' AND model='iPhone 14' AND variant='128 GB' AND faults='ok'").n
+], [6, 6]);
+
 // --- Общий отказ OLX: 3 попытки за день, дальше стоим; назавтра — снова 3 других ключа ---
 sqlite.exec('DELETE FROM olx');
 sqlite.exec("DELETE FROM market WHERE model <> '_meta'");

@@ -202,11 +202,11 @@ export async function olxMarket(item, rate = null) {
   const query = searchQuery(item.model, item.storage);
   const pages = await Promise.all(OFFSETS.map((offset) => fetchPage(query, section.id, offset)));
   const codes = pages.map((p) => p.error ?? 'HTTP 200');
-  if (pages.every((p) => p.error)) throw Object.assign(new Error(pages[0].error), { codes });
+  const refused = pages.find((p) => p.error === 'HTTP 403' || p.error === 'HTTP 429')?.error ?? null;
+  if (pages.every((p) => p.error)) throw Object.assign(new Error(refused || pages[0].error), { codes });
   const offers=pages.flatMap((p) => p.data || []);
   const found = comparables(offers, item.model, item.storage, rate);
-  const samples=item.strict ? saleSamples(offers,item,rate,Date.now()) : undefined;
-  const refused = pages.find((p) => p.error === 'HTTP 403' || p.error === 'HTTP 429')?.error ?? null;
+  const samples = item.strict && !pages.some((p) => p.error) ? saleSamples(offers, item, rate, Date.now()) : undefined;
   return { ...summarize(found), ...(samples ? {samples} : {}), partial: pages.some((p) => p.error), refused, codes };
 }
 

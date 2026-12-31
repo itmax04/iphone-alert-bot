@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { adjustments, forecast } from '../src/forecast.js';
 import { inspectionDrafts } from '../src/messages.js';
-import { marketLines } from '../src/inspection.js';
+import { marketLines, reportParts } from '../src/inspection.js';
 import { DAY, names } from '../src/resale.js';
 import { tradeCallback, liveReport } from '../src/trading.js';
 
@@ -153,3 +153,14 @@ assert.doesNotMatch(calls.at(-1).rich_message.html, /Отличная сделк
 assert.match(calls.at(-1).rich_message.html, /На проверку/);
 assert.match(calls.at(-1).rich_message.html, /625 €/);
 console.log('PASS forecast, condition, battery, DE/UA, old buttons, seller drafts');
+
+// DE ниже цели по аналогам, UA даёт сумму торга только по резервной оценке.
+const mixed = { ...r, item: { ...item, price: 420 }, decision: { ...r.decision, cls: 'low', offer: 420, country: 'DE' },
+  markets: { DE: { ...q, p25: 320 } }, reasons: [] };
+mixed.forecast = await forecast(env, mixed, now);
+assert.equal(mixed.forecast.offer, 395);
+assert.equal(mixed.forecast.offerCountry, 'UA');
+assert.match(reportParts(mixed).alert, /провер/i);
+assert.match(reportParts(mixed).body.join(' '), /условн.*Украин/i);
+const noPriceMismatch = { ...r, reasons: ['модель или версия не совпадает'] };
+assert.equal(inspectionDrafts(noPriceMismatch, { ...f, markets: {}, offer: null }).negotiation, null);

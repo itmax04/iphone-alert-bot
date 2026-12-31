@@ -14,7 +14,7 @@ export const SEND_CLASSES = ['deal', 'haggle'];
 // Запас торга, % от цены: VB — 10, срочность +5, давно висит или цена уже снижена +5, Festpreis — 0; не больше MAX_HAGGLE.
 const MAX_HAGGLE = 20;
 const URGENT_RE = /muss\s+weg|umzug|dringend|schnell/i;
-export const FIXED_RE = /(?<!kein\s)(?:festpreis|fixpreis)|keine\s+verhandlung|nicht\s+verhandelbar/i;
+export const FIXED_RE = /(?<!kein\s)(?:festpreis|fixpreis)|\b(?:kein(?:e[ns]?)?\s+(?:vb|(?:preis)?verhandlung(?:en|sspielraum|sbasis)?|preisnachlass|handeln)|nicht\s+verhandelbar|preis\s+(?:ist\s+)?(?:fest|fix)|nur\s+fp)\b/i;
 const STALE_DAYS = 7;
 
 /** Сколько дней объявлению: «Heute, …» — 0, «Gestern, …» — 1, «дд.мм.гггг» — по дате; неизвестно — null. */

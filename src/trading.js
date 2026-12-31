@@ -3,7 +3,7 @@ import { usage } from './vision-quota.js';
 import { getSelect, saveSelect } from './settings.js';
 import { sendText, escapeHtml as esc } from './telegram.js';
 import { photoUrl } from './adpage.js';
-import { analyse, deliver, marketLines, refreshReport } from './inspection.js';
+import { analyse, deliver, marketLines, offerNote, refreshReport } from './inspection.js';
 import { DAY, names } from './resale.js';
 import { mixByCondition, priorityLabel, reportRank } from './priority.js';
 
@@ -204,7 +204,8 @@ export async function tradeCallback(env, kind, id) {
         '<b>2. Торг' + (f.offer ? ' · ' + f.offer + ' €' : ' · уточнить цену') + '</b>',
         '<pre>' + esc(negotiation) + '</pre>',
       );
-      if (!f.offer) lines.push('Нет подходящей суммы в пределах настроек торга и цели. Сначала уточните цену.');
+      if (f.offer) lines.push(offerNote(f));
+      else lines.push('Нет подходящей суммы в пределах настроек торга и цели. Сначала уточните цену.');
     } else
       lines.push(
         f.fixed
