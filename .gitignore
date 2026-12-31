@@ -8,3 +8,5 @@ node_modules/
 .wrangler/
 # Системное
 .DS_Store
+# Личные цифры: репозиторий публичный
+.relay/*.local.md
