@@ -27,6 +27,8 @@ export default {
     const env = await hydrate(base);
     if (event.cron === '* * * * *') {
       ctx.waitUntil(reconcileWebhook(env, event.scheduledTime).catch(() => console.error('webhook check failed')));
+      // Своего cron у бухгалтера нет. На резерве привязки нет: карточку отправит основной.
+      if (env.LEDGER) ctx.waitUntil(env.LEDGER.tick().catch((e) => console.error('ledger tick failed', e)));
     }
     await app.scheduled(event, env);
     if (!strict(env)) return;
@@ -36,6 +38,8 @@ export default {
       if (Math.floor(now / 60000) % 1440 === 185) {
         await env.DB.batch([
           env.DB.prepare("DELETE FROM settings WHERE key>='ha:update:' AND key<'ha:update:'||date('now','-2 days')"),
+          env.DB.prepare("DELETE FROM settings WHERE key>='led:update:' AND key<'led:update:'||date('now','-2 days')"),
+          env.DB.prepare('DELETE FROM dialogs WHERE at<?').bind(now - 7 * DAY),
           env.DB.prepare('DELETE FROM samples WHERE seen<?').bind(now - 30 * DAY),
           env.DB.prepare('DELETE FROM photo_matches WHERE seen<?').bind(now - 30 * DAY),
           env.DB.prepare('DELETE FROM inspections WHERE updated<?').bind(now - 30 * DAY),

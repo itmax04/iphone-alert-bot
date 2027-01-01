@@ -300,6 +300,30 @@ export async function cancelDevice(db, bot, id, now = Date.now()) {
   return { status: cancelled.results.length ? 'cancelled' : 'closed', id };
 }
 
+/** «Прислать ещё раз»: только когда Telegram не подтвердил карточку и отправка сейчас не идёт. */
+export const resendCard = async (db, id, now = Date.now()) =>
+  Boolean(
+    await db
+      .prepare(
+        `UPDATE devices SET card_state='new', sync_at=?, sync_tries=0
+         WHERE id=? AND card_state='unknown' AND card_msg IS NULL AND cancelled_at IS NULL RETURNING id`,
+      )
+      .bind(now, id)
+      .first(),
+  );
+
+/** Нажата кнопка под неподтверждённой карточкой: значит, она дошла, и её можно обновлять. */
+export const adoptCard = async (db, id, message, now = Date.now()) =>
+  Boolean(
+    await db
+      .prepare(
+        `UPDATE devices SET card_msg=?, card_state='shown', sync_at=?, sync_tries=0
+         WHERE id=? AND card_state='unknown' AND card_msg IS NULL RETURNING id`,
+      )
+      .bind(message, now, id)
+      .first(),
+  );
+
 /**
  * Текстовый ответ на вопрос из dialogs. Статусы: bought, exists, nodata, saved, retry (переспросить),
  * closed (покупка отменена или продана), done (на вопрос уже ответили). next — какой вопрос задать дальше.

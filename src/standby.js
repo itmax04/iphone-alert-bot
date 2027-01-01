@@ -60,16 +60,16 @@ export async function claimTick(env, event) {
 
 // Telegram хранит необработанные update до суток. Три календарных дня
 // закрывают смену даты, включая повторы на старый и новый адрес.
-export async function claimUpdate(db, id) {
+// У каждого бота своя нумерация: у бухгалтера prefix = 'led:update:', иначе совпавший номер потеряет сообщение.
+export async function claimUpdate(db, id, prefix = 'ha:update:') {
   if (!Number.isSafeInteger(id) || id < 0) return false;
   const suffix = ':' + id;
   return Boolean(await db.prepare(
     `INSERT OR IGNORE INTO settings(key,value)
-     SELECT 'ha:update:'||date('now')||?1,'1' WHERE NOT EXISTS (
-       SELECT 1 FROM settings WHERE key IN ('ha:update:'||date('now','-1 day')||?1,
-                                           'ha:update:'||date('now','-2 days')||?1))
+     SELECT ?2||date('now')||?1,'1' WHERE NOT EXISTS (
+       SELECT 1 FROM settings WHERE key IN (?2||date('now','-1 day')||?1, ?2||date('now','-2 days')||?1))
      RETURNING key`,
-  ).bind(suffix).first());
+  ).bind(suffix, prefix).first());
 }
 
 export async function webhookInfo(env) {

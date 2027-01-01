@@ -6,6 +6,7 @@
   "scripts": {
     "check": "node scripts/check.js",
     "deploy": "npx --yes wrangler@4 deploy",
+    "deploy:ledger": "npx --yes wrangler@4 deploy --config wrangler.ledger.toml",
     "tail": "npx --yes wrangler@4 tail iphone-alert-bot",
     "db:schema": "npx --yes wrangler@4 d1 execute iphone-alert-bot --remote --file db/schema.sql"
   }

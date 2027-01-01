@@ -21,6 +21,12 @@ database_id = "63e4fbb5-5150-4a92-b557-3d9efab58656"
 [ai]
 binding = "AI"
 
+# Бот-бухгалтер (wrangler.ledger.toml): передача покупки и минутная страховка. Его Worker публикуется раньше этого.
+[[services]]
+binding = "LEDGER"
+service = "iphone-alert-ledger"
+entrypoint = "Sync"
+
 [observability]
 enabled = true
 

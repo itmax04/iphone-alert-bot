@@ -1,0 +1,17 @@
+name = "iphone-alert-ledger"
+main = "src/ledger-worker.js"
+compatibility_date = "2026-09-01"
+workers_dev = true
+preview_urls = false
+
+# Своего cron нет: раз в минуту Sync.tick вызывает поисковый Worker (wrangler.toml, [[services]]).
+[[d1_databases]]
+binding = "DB"
+database_name = "iphone-alert-bot"
+database_id = "63e4fbb5-5150-4a92-b557-3d9efab58656"
+
+[observability]
+enabled = true
+
+# TELEGRAM_TOKEN (токен бота-бухгалтера), TELEGRAM_CHAT_ID, WEBHOOK_SECRET, RUN_KEY —
+# только через npx wrangler secret put <имя> --config wrangler.ledger.toml.
