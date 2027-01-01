@@ -183,13 +183,14 @@ export function bahnUrl(place) {
 }
 
 /** Кнопки под объявлением. defects едут в кнопке «✍️»: по ним строятся аргументы в тексте продавцу. */
-export function itemKeyboard(item, feed, defects = [], health = false) {
+export function itemKeyboard(item, feed, defects = [], health = false, favorite = '⭐ В избранное') {
   const facts = `${encodeDefects(defects)}${health && defects.includes('battery') ? 'h' : ''}`;
   return {
     inline_keyboard: [
       [{ text: '✍️ Написать продавцу', callback_data: `lt:${item.id}${facts ? `|${facts}` : ''}` }],
       [{ text: '🔗 Открыть', url: item.url }, { text: '🚆 Дорога', url: bahnUrl(placeOf(item, feed)) }],
       [{ text: '🇺🇦 Цены OLX', callback_data: `olx:${item.id}|${encodeDefects(defects)}` }],
+      [{ text: favorite, callback_data: `fav:${item.id}` }, { text: '✅ Купил', callback_data: `buy:${item.id}` }],
     ],
   };
 }
@@ -273,8 +274,30 @@ export function formatParts(item, feed, rec, battery, insight) {
 
 // --- Проверка ленты ---
 
+/**
+ * Присланная карточка для «⭐» и «✅ Купил» (src/favorites.js, src/ledger.js). due не ставим: очередь strict её не берёт.
+ * Состояние устройства по тексту считает ledger.js при покупке — не здесь: CPU запуска ленты на пределе.
+ */
+function cardWrite(env, feed, item, rec, ad, a, now) {
+  const saved = {
+    ...item,
+    model: rec.model,
+    storage: rec.variant ?? null,
+    category: rec.category,
+    feed: feed.id,
+    description: (item.description || '').slice(0, 1500),
+  };
+  const report = { item: saved, ad, defects: a.defects, health: a.health };
+  return env.DB.prepare('INSERT OR REPLACE INTO inspections(id,data,report,updated) VALUES(?,?,?,?)').bind(
+    item.id,
+    JSON.stringify(saved),
+    JSON.stringify(report),
+    now,
+  );
+}
+
 // Лимиты бесплатного тарифа: 50 подзапросов и 50 запросов D1 на запуск. На объявление — чтение цен (market и olx одним
-// запросом) и 2 записи; на запуск — состояние ленты, 5 чтений настроек, курс (раз в 12 ч ещё запись), отметка _meta,
+// запросом) и 2 записи (у присланного ещё карточка для «⭐» и «Купил»); на запуск — состояние ленты, 5 чтений настроек, курс (раз в 12 ч ещё запись), отметка _meta,
 // состояние и статистика: в наблюдении не больше 47. Присылаемое — ещё до 2 запросов страницы, 6 переводов и 3 вызовов Telegram,
 // поэтому карточек за запуск не больше MAX_PAGES_PER_RUN (src/card.js); при сбое страницы — до 2 вызовов Telegram.
 // Обычно новых 0–2, лимиты нужны после простоя (остальные — в следующий запуск).
@@ -457,8 +480,9 @@ export async function runFeed(env, feed) {
       // Порог и страницу не трогаем, их считает nextState в конце; pending — чтобы после обрыва не забыть про переполнение
       // (новых в следующий раз будет меньше порога). Не больше MAX_PAGES_PER_RUN лишних batch за запуск.
       const midState = { ...state, pending: overflowed(state, unseen.length) ? 1 : 0, recent: [...state.recent, ...done] };
-      if (msgId != null) await env.DB.batch([itemWrite, saveState(env, midState)]);
-      else writes.push(itemWrite);
+      const card = send && wanted ? [cardWrite(env, feed, item, rec, ad, a, now)] : [];
+      if (msgId != null) await env.DB.batch([itemWrite, ...card, saveState(env, midState)]);
+      else writes.push(itemWrite, ...card);
     }
   }
 

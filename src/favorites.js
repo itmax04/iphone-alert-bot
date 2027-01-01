@@ -1,16 +1,30 @@
 // «⭐ В избранное»: владелец следит за объявлением, бот сообщает о снижении цены и снятии (docs/ledger-step1.md).
-// Цену проверяет Review.run в каждую пятую минуту вместо карточки из очереди: одна страница за запуск, без ИИ и фильтров.
+// Цену проверяет Review.run в каждую пятую минуту (при RESALE=strict — вместо карточки из очереди): одна страница за запуск,
+// без ИИ и фильтров.
 import { fetchAdPage } from './card.js';
+import { FEEDS, itemKeyboard } from './feeds.js';
 import { keyboard, quiet } from './inspection.js';
 import { liveDevice } from './ledger.js';
+import { strict } from './resale.js';
 import { escapeHtml as esc, sendText } from './telegram.js';
 
 export const FAVORITE_EVERY = 6 * 3600000;
 const LIST = 20;
 
 // Объявление из карточки: report свежее, data — то, что было в ленте.
-const itemOf = (row) => JSON.parse(row?.report || 'null')?.item ?? JSON.parse(row?.data || 'null');
-const readItem = async (db, id) => itemOf(await db.prepare('SELECT data,report FROM inspections WHERE id=?').bind(id).first());
+const cardOf = (row) => {
+  const report = JSON.parse(row?.report || 'null');
+  return { report, item: report?.item ?? JSON.parse(row?.data || 'null') };
+};
+const itemOf = (row) => cardOf(row).item;
+const readCard = async (db, id) => cardOf(await db.prepare('SELECT data,report FROM inspections WHERE id=?').bind(id).first());
+const readItem = async (db, id) => (await readCard(db, id)).item;
+
+// Кнопки карточки strict ведут в команды, которых в обычном режиме нет.
+const cardButtons = (env, item, report, favorite) =>
+  strict(env)
+    ? keyboard(item, favorite)
+    : itemKeyboard(item, FEEDS.find((f) => f.id === item.feed) ?? FEEDS[0], report?.defects, report?.health, favorite);
 
 const nameOf = (item, id) =>
   [item?.model, item?.storage].filter(Boolean).join(' · ') || 'объявление ' + String(id).replace(/^ka:/, '');
@@ -91,7 +105,7 @@ export async function checkFavorite(env, now = Date.now()) {
     .bind(now + FAVORITE_EVERY, now)
     .first();
   if (!row) return false;
-  const item = await readItem(db, row.id);
+  const { item, report } = await readCard(db, row.id);
   if (!item?.url) return true;
   const fetched = await fetchAdPage(item);
   const silent = { disable_notification: quiet(now) };
@@ -131,7 +145,7 @@ export async function checkFavorite(env, now = Date.now()) {
       () =>
         sendText(env, '📉 <b>Подешевело: ' + row.price + ' € → ' + price + ' €</b>\n' + titled(item, row.id), {
           ...silent,
-          reply_markup: keyboard({ ...item, price }, '✖️ Убрать из избранного'),
+          reply_markup: cardButtons(env, { ...item, price }, report, '✖️ Убрать из избранного'),
         }),
       () => write(row.price),
     );

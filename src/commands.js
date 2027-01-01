@@ -165,7 +165,8 @@ async function sendOlxReport(env, arg, message) {
   let report;
   if(strict(env)){
     report=JSON.parse((await env.DB.prepare('SELECT report FROM inspections WHERE id=?').bind(item.id).first())?.report||'null');
-    if(!report)return sendText(env,'Для этой старой карточки нет диагностики. Маржу не считаю.',reply);
+    // Карточка обычного режима тоже лежит в inspections, но диагностики (state) в ней нет.
+    if(!report?.state)return sendText(env,'Для этой старой карточки нет диагностики. Маржу не считаю.',reply);
     item.storage=report.item.storage;
     item.strict=true;
   }

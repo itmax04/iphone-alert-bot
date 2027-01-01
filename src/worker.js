@@ -20,9 +20,9 @@ const services = (env, ctx) => ({
 export class Review extends WorkerEntrypoint {
   async run(now) {
     const env = services(await hydrate(database(this.env)), this.ctx);
-    // Каждая пятая минута — избранное вместо карточки: на запуск всё равно одна страница объявления.
+    // Каждая пятая минута — избранное; в strict оно идёт вместо карточки: на запуск всё равно одна страница объявления.
     if (Math.floor(now / 60000) % 5 === 0 && (await checkFavorite(env, now))) return;
-    return processOne(env, now);
+    if (strict(env)) return processOne(env, now);
   }
 }
 export default {
@@ -37,10 +37,10 @@ export default {
       if (env.LEDGER) ctx.waitUntil(env.LEDGER.tick().catch((e) => console.error('ledger tick failed', e)));
     }
     await app.scheduled(event, env);
-    if (!strict(env)) return;
     const now = event.scheduledTime;
     if (event.cron === '* * * * *') {
-      await ctx.exports.Review.run(now);
+      // Отдельный запуск: очередь карточек (strict) каждую минуту, избранное — каждую пятую.
+      if (strict(env) || Math.floor(now / 60000) % 5 === 0) await ctx.exports.Review.run(now);
       if (Math.floor(now / 60000) % 1440 === 185) {
         await env.DB.batch([
           env.DB.prepare("DELETE FROM settings WHERE key>='ha:update:' AND key<'ha:update:'||date('now','-2 days')"),

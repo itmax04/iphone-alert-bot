@@ -3,7 +3,7 @@
 import { alertTerms } from './alerts.js';
 import { colorOf } from './color.js';
 import { issuePart } from './repair.js';
-import { DAY, variantOf } from './resale.js';
+import { DAY, profile, variantOf } from './resale.js';
 
 // Уточнения задаются по одному в этом порядке. Что не отвечено, лежит в devices.missing.
 export const QUESTIONS = ['variant', 'battery', 'defects'];
@@ -88,7 +88,14 @@ const device = (db, id) => db.prepare('SELECT * FROM devices WHERE id=?').bind(i
 
 async function readReport(db, ref) {
   const row = await db.prepare('SELECT report FROM inspections WHERE id=?').bind(ref).first();
-  return row?.report ? JSON.parse(row.report) : null;
+  const report = row?.report ? JSON.parse(row.report) : null;
+  // Карточка обычного режима (src/feeds.js) состояния не несёт: разбираем текст только теперь, при покупке.
+  if (report && !report.state) {
+    const { item, ad } = report;
+    report.state = profile([item.title, ad?.title, ad?.description || item.description].join('\n'));
+    report.textFaults = [...report.state.faults];
+  }
+  return report;
 }
 
 /** «✅ Купил»: exists — уже куплено, nodata — карточка стёрта, ask — спрашивать цену. */

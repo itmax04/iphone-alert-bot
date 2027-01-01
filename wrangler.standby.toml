@@ -8,7 +8,6 @@ preview_urls = false
 HA_ROLE = "standby"
 D1_ACCOUNT = "aa0c779d1a76b4e6e3b384430e90b881"
 D1_ID = "63e4fbb5-5150-4a92-b557-3d9efab58656"
-RESALE = "strict"
 VISION_PLAN = "workers-free"
 
 [triggers]

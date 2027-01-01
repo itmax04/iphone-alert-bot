@@ -6,7 +6,6 @@ compatibility_date = "2026-09-01"
 # (см. feedFor в src/feeds.js). Время — UTC. Все 5 бесплатных cron аккаунта заняты.
 [vars]
 HA_ROLE = "primary"
-RESALE = "strict"
 VISION_PLAN = "workers-free"
 
 [triggers]
