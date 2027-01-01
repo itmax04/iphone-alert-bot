@@ -9,81 +9,19 @@ import { mixByCondition, priorityLabel, reportRank } from './priority.js';
 
 export const tradeCommands = [
   ['review', 'Отдельные карточки на проверку'],
-  ['portfolio', 'Мои покупки, прибыль и сроки'],
-  ['buy', 'Записать покупку по номеру и цене'],
-  ['sold', 'Закрыть сделку по фактической цене'],
   ['trip', 'Расходы на дорогу в евро'],
   ['vision', 'Бесплатный лимит и очередь фото'],
 ].map(([command, description]) => ({ command, description }));
-const symbols = { DE: '🇩🇪', UA: '🇺🇦' };
-const stages = { bought: 'Купил', transit: 'В пути', listed: 'На продаже', sold: 'Продано' };
 const buttons = (rows) => ({
   reply_markup: { inline_keyboard: rows.map((row) => row.map(([text, callback_data]) => ({ text, callback_data }))) },
 });
 const num = (id) => id.replace(/^ka:/, '');
 const load = async (db, id) =>
   JSON.parse((await db.prepare('SELECT report FROM inspections WHERE id=?').bind(id).first())?.report || 'null');
-async function portfolio(env) {
-  const db = env.DB;
-  const rows = (await db.prepare('SELECT * FROM trades WHERE sold IS NULL ORDER BY bought DESC LIMIT 15').all()).results;
-  const hist = (
-    await db
-      .prepare(
-        `SELECT country,count(*) n,round(sum(revenue-cost-extra),2) profit,round(avg(sold-bought)/86400000,1) days,round(avg(abs(revenue-cost-extra-forecast)),1) error FROM trades WHERE sold IS NOT NULL GROUP BY country`,
-      )
-      .all()
-  ).results;
-  const lines = [
-    '📊 <b>Фактические сделки</b>',
-    ...hist.map(
-      (r) =>
-        symbols[r.country] +
-        ' ' +
-        r.n +
-        ' продаж · ' +
-        r.profit +
-        ' € · ' +
-        r.days +
-        ' дн.' +
-        (r.error != null ? ' · средняя ошибка ' + r.error + ' €' : ''),
-    ),
-  ];
-  const total = await db.prepare('SELECT sum(cost) total FROM trades WHERE sold IS NULL').first();
-  const leaders = (
-    await db
-      .prepare(
-        'SELECT model,city,round(sum(revenue-cost-extra),2) gain FROM trades WHERE sold IS NOT NULL GROUP BY model,city ORDER BY gain DESC LIMIT 3',
-      )
-      .all()
-  ).results;
-  lines.push(
-    ...leaders.map((r) => '• ' + esc(r.model) + ' · ' + esc(r.city) + ' · ' + r.gain + ' €'),
-    'В товаре ' + (total.total || 0) + ' €',
-    ...rows.map((r) => num(r.id) + ' · ' + esc(r.model) + ' · ' + r.cost + ' € · ' + stages[r.stage]),
-  );
-  lines.push(
-    'Продажа в евро: <code>/sold 123 495 UA 5</code>. Последнее число — дополнительные расходы сверх 18 € в Украине или 0 € в Германии.',
-  );
-  return sendText(
-    env,
-    lines.join('\n'),
-    rows.length
-      ? buttons(
-          rows.map((r) => [
-            [num(r.id) + ' 🚚', 'transit:' + r.id],
-            ['На продаже', 'listed:' + r.id],
-            ['Продано', 'sold:' + r.id],
-          ]),
-        )
-      : {},
-  );
-}
-
 export async function tradeCommand(env, cmd, text) {
   const args = text.trim().split(/\s+/).slice(1),
     db = env.DB;
   const reply = (t) => sendText(env, t);
-  if (cmd === '/portfolio') return portfolio(env);
   if (cmd === '/vision') {
     const n = (await db.prepare('SELECT count(*) n FROM inspections WHERE due IS NOT NULL').first()).n;
     return reply(
@@ -105,32 +43,6 @@ export async function tradeCommand(env, cmd, text) {
     return reply('На поездку при покупке вычитаю ' + (sel.trip || 0) + ' €. Изменить: <code>/trip 5</code>');
   }
   if (cmd === '/review') return digest(env, Date.now());
-  const id = 'ka:' + args[0],
-    price = Number(args[1]?.replace(',', '.'));
-  const valid = /^\d+$/.test(args[0] || '') && /^\d{1,6}([.,]\d{1,2})?$/.test(args[1] || '') && price > 0;
-  if (cmd === '/buy') {
-    const report = valid ? await load(db, id) : null;
-    if (!report) return reply('Укажите номер из карточки и цену в евро, например <code>/buy 123 270</code>.');
-    const i = report.item;
-    const forecast = report.alert ? report.alert.profit + report.alert.price - price
-      : report.decision.marginEur == null ? null : report.decision.marginEur + i.price - price;
-    await db
-      .prepare("INSERT OR IGNORE INTO trades(id,model,variant,city,bought,cost,forecast,stage) VALUES(?,?,?,?,?,?,?,'bought')")
-      .bind(id, i.model, i.storage ?? null, i.location || '', Date.now(), price, forecast)
-      .run();
-    return portfolio(env);
-  }
-  if (cmd === '/sold') {
-    const country = args[2]?.toUpperCase();
-    if (!valid || !['DE', 'UA'].includes(country) || !/^\d{1,5}([.,]\d{1,2})?$/.test(args[3] ?? '0') || args.length > 4)
-      return reply('Пример <code>/sold 123 495 UA 5</code>. Цена продажи и дополнительные расходы в евро. Страна UA или DE.');
-    const extra = Number((args[3] || '0').replace(',', '.')) + (country === 'UA' ? 18 : 0);
-    const result = await db
-      .prepare("UPDATE trades SET stage='sold',sold=?,country=?,revenue=?,extra=? WHERE id=? AND sold IS NULL RETURNING id")
-      .bind(Date.now(), country, price, extra, id)
-      .first();
-    return result ? portfolio(env) : reply('Открытая покупка не найдена. Проверьте /portfolio.');
-  }
 }
 // Список доступен только по запросу /review, включая уже присланные карточки.
 export async function digest(env, until) {
@@ -181,16 +93,6 @@ export async function tradeCallback(env, kind, id) {
   const db = env.DB;
   const reply = (msg, btn = {}) => sendText(env, msg, btn);
   if (!/^ka:\d+$/.test(id)) return;
-  if (kind === 'sold')
-    return reply(
-      'Укажите страну и фактическую цену в евро, например <code>/sold ' +
-        num(id) +
-        ' 495 DE</code>. Расходы на дорогу и ремонт добавьте последним числом.',
-    );
-  if (['transit', 'listed'].includes(kind)) {
-    await db.prepare('UPDATE trades SET stage=? WHERE id=? AND sold IS NULL').bind(kind, id).run();
-    return portfolio(env);
-  }
   const r = await load(db, id);
   if (!r) return reply('Карточка недоступна или ещё обрабатывается.');
   if (kind === 'again') return deliver(env, r, true);
@@ -216,16 +118,6 @@ export async function tradeCallback(env, kind, id) {
       );
     lines.push('Проверьте факты перед отправкой. Бот продавцу не пишет.');
     return reply(lines.join('\n'));
-  }
-  if (kind === 'buy') return reply('Укажите фактическую цену, например <code>/buy ' + num(id) + ' ' + r.item.price + '</code>');
-  if (kind === 'track') {
-    const row = await db
-      .prepare('UPDATE inspections SET track=CASE WHEN track IS NULL THEN ? ELSE NULL END WHERE id=? RETURNING track')
-      .bind(Date.now(), id)
-      .first();
-    return reply(
-      row.track ? 'Проверяю снижение цены примерно раз в 6 часов. Нажмите повторно, чтобы отключить.' : 'Отслеживание отключено.',
-    );
   }
   if (kind === 'fb')
     return reply(

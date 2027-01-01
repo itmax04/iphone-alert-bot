@@ -2,7 +2,8 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import app from './index.js';
 import { claimTick, database, hydrate, isStandby, reconcileWebhook, syncStandby, webhookInfo } from './standby.js';
-import { processOne, queueTrack } from './inspection.js';
+import { processOne } from './inspection.js';
+import { checkFavorite, expireInspections } from './favorites.js';
 import { routedBatch } from './vision.js';
 import { DAY, strict } from './resale.js';
 
@@ -11,11 +12,16 @@ export class Photos extends WorkerEntrypoint {
     return routedBatch(await hydrate(database(this.env)), data);
   }
 }
-const services = (env, ctx) => ({ ...env, dispatchBatch: (data) => ctx.exports.Photos.check(data) });
+const services = (env, ctx) => ({
+  ...env,
+  dispatchBatch: (data) => ctx.exports.Photos.check(data),
+  waitUntil: (work) => ctx.waitUntil(work),
+});
 export class Review extends WorkerEntrypoint {
   async run(now) {
     const env = services(await hydrate(database(this.env)), this.ctx);
-    if (Math.floor(now / 60000) % 5 === 0) await queueTrack(env, now);
+    // Каждая пятая минута — избранное вместо карточки: на запуск всё равно одна страница объявления.
+    if (Math.floor(now / 60000) % 5 === 0 && (await checkFavorite(env, now))) return;
     return processOne(env, now);
   }
 }
@@ -42,7 +48,7 @@ export default {
           env.DB.prepare('DELETE FROM dialogs WHERE at<?').bind(now - 7 * DAY),
           env.DB.prepare('DELETE FROM samples WHERE seen<?').bind(now - 30 * DAY),
           env.DB.prepare('DELETE FROM photo_matches WHERE seen<?').bind(now - 30 * DAY),
-          env.DB.prepare('DELETE FROM inspections WHERE updated<?').bind(now - 30 * DAY),
+          expireInspections(env.DB, now - 30 * DAY),
           env.DB.prepare('DELETE FROM free_usage WHERE day<?').bind(new Date(now - 30 * DAY).toISOString().slice(0, 10)),
         ]);
       }

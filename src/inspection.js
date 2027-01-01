@@ -16,7 +16,7 @@ const signed = (n) => (n > 0 ? '+' : '') + n + ' €';
 const flag = { UA: '🇺🇦', DE: '🇩🇪' };
 const stamp = (now) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-const quiet = (now) => {
+export const quiet = (now) => {
   const h = +new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', hour12: false }).format(now);
   return h < 8 || h >= 22;
 };
@@ -219,7 +219,6 @@ export function reportParts(report) {
   if (report.repair) lines.push('🔧 Вне рассылки. ' + esc(report.repair));
   const rank = reportRank(report);
   if (!risk && rank <= 3) lines.push(priorityLabel(rank, state.health) + 'приоритет по состоянию');
-  if (report.drop) lines.push('📉 Цена снизилась с ' + report.drop + ' € до ' + item.price + ' €');
   if (reasons.length)
     lines.push(
       '⚠️ ' +
@@ -269,13 +268,13 @@ export function reportParts(report) {
   };
 }
 
-export function keyboard(item) {
+export function keyboard(item, favorite = '⭐ В избранное') {
   const btn = (text, key) => ({ text, callback_data: key + ':' + item.id });
   return {
     inline_keyboard: [
       [{ text: '🔗 Открыть', url: item.url }, btn('✍️ Продавцу и торг', 'ask')],
       [btn('🇩🇪 Аналоги', 'refs'), btn('🇺🇦 OLX', 'olx')],
-      [btn('📷 Фото и замечания', 'pics'), btn('📉 Следить', 'track')],
+      [btn('📷 Фото и замечания', 'pics'), btn(favorite, 'fav')],
       [
         btn('✅ Купил', 'buy'),
         btn('💬 Оценить', 'fb'),
@@ -334,7 +333,7 @@ export async function processOne(env, now = Date.now()) {
       `UPDATE inspections SET due=?,attempts=attempts+1
     WHERE id=(SELECT id FROM inspections WHERE due IS NOT NULL AND due<=?
       ORDER BY CASE WHEN (COALESCE(json_extract(report,'$.conditionRank'),json_extract(data,'$.queueRank'),4)>3)=?
-        THEN 1 ELSE 2 END, track IS NULL,
+        THEN 1 ELSE 2 END,
         COALESCE(json_extract(report,'$.conditionRank'),json_extract(data,'$.queueRank'),4), due, id LIMIT 1)
     RETURNING *`,
     )
@@ -342,12 +341,12 @@ export async function processOne(env, now = Date.now()) {
     .first();
   if (!job) return;
   const original = JSON.parse(job.data);
-  const finish = (cls, track = null) =>
+  const finish = (cls) =>
     db.batch([
       db.prepare(`UPDATE items SET class=? WHERE id=? AND EXISTS
         (SELECT 1 FROM inspections WHERE id=? AND due=? AND attempts=?)`).bind(cls, job.id, job.id, job.due, job.attempts),
-      db.prepare('UPDATE inspections SET due=NULL,track=?,updated=? WHERE id=? AND due=? AND attempts=?')
-        .bind(track, now, job.id, job.due, job.attempts),
+      db.prepare('UPDATE inspections SET due=NULL,updated=? WHERE id=? AND due=? AND attempts=?')
+        .bind(now, job.id, job.due, job.attempts),
     ]);
   if (job.attempts > 3 || now - job.updated > DAY) {
     await finish('expired');
@@ -358,29 +357,22 @@ export async function processOne(env, now = Date.now()) {
     await finish('gone');
     return;
   }
-  if (job.track && (!fetched.ad?.price || fetched.ad.price >= job.last_price)) {
-    await finish('tracked', now + 6 * 3600000);
-    return;
-  }
   const report = await analyse(env, original, fetched.ad || null, now);
   if (!report) {
     await finish('low');
     return;
   }
   const { item, decision: d } = report;
-  const nextTrack = job.track ? now + 6 * 3600000 : null;
   let sent = null;
-  // Тот же порог действует и для отслеживаемого снижения цены.
   const terms = alertTerms(report);
   const haggle = terms && terms.price < item.price;
   const notify = terms && (await getMode(env)) === 'send';
-  if (notify && job.track) report.drop = job.last_price;
   // Закрываем именно свою аренду ДО Telegram. Если обработчик прерван после
   // отправки, следующий cron не должен отправить ту же карточку ещё раз.
   const claimed = await db.prepare(
-    `UPDATE inspections SET report=?,due=NULL,updated=?,last_price=?,track=?,attempts=0
+    `UPDATE inspections SET report=?,due=NULL,updated=?,last_price=?,attempts=0
      WHERE id=? AND due=? AND attempts=? RETURNING id`,
-  ).bind(JSON.stringify(report), now, item.price, nextTrack, job.id, job.due, job.attempts).first();
+  ).bind(JSON.stringify(report), now, item.price, job.id, job.due, job.attempts).first();
   if (!claimed) return;
   if (notify) {
     try {
@@ -389,9 +381,9 @@ export async function processOne(env, now = Date.now()) {
       // Только подтверждённый отказ разрешает вернуть задачу в очередь.
       if (error.errorCode === 429) {
         await db.prepare(
-          `UPDATE inspections SET due=?,attempts=?,updated=?,last_price=?,track=?,report=?
+          `UPDATE inspections SET due=?,attempts=?,updated=?,last_price=?,report=?
            WHERE id=? AND due IS NULL AND updated=?`,
-        ).bind(job.due, job.attempts, job.updated, job.last_price, job.track, job.report, job.id, now).run();
+        ).bind(job.due, job.attempts, job.updated, job.last_price, job.report, job.id, now).run();
       }
       throw error;
     }
@@ -433,13 +425,4 @@ export async function processOne(env, now = Date.now()) {
     );
   await db.batch(writes);
   return d.cls;
-}
-
-export async function queueTrack(env, now) {
-  await env.DB.prepare(
-    `UPDATE inspections SET due=?,updated=?,attempts=0 WHERE id=(SELECT id FROM inspections
-    WHERE track IS NOT NULL AND track<=? AND due IS NULL ORDER BY track LIMIT 1)`,
-  )
-    .bind(now, now, now)
-    .run();
 }

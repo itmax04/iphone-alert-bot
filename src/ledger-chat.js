@@ -49,7 +49,7 @@ function fieldValue(field, d) {
   return esc(d[field] ?? 'не указано');
 }
 
-function question(kind, d) {
+export function question(kind, d) {
   const field = kind.replace(/^edit:/, '');
   if (field === 'note') return 'Напишите комментарий.';
   if (field === 'cost') return 'За сколько купили? Например, 300 или 300,50.';
@@ -67,11 +67,11 @@ async function ask(env, bot, kind, d, hint = '') {
 }
 
 const readDevice = (db, id) => db.prepare('SELECT * FROM devices WHERE id=?').bind(id).first();
-const CLOSED = 'Покупка уже отменена или продана, изменить её нельзя.';
+export const CLOSED = 'Покупка уже отменена или продана, изменить её нельзя.';
 // Номер обновления уже занят, Telegram его не повторит: о сбое записи говорим сразу.
 const FAILED = '⚠️ База не ответила, запись не подтверждена. Проверьте карточку и повторите.';
 
-async function stored(env, write) {
+export async function stored(env, write) {
   try {
     return await write();
   } catch (e) {

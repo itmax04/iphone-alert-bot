@@ -29,10 +29,11 @@ console.log('PASS resale');
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { writeSamples, sample, quotes } from '../src/resale.js';
-import { alertTerms, processOne, queueTrack, reportParts } from '../src/inspection.js';
+import { alertTerms, processOne, reportParts } from '../src/inspection.js';
 import { reserve, parseVision } from '../src/vision.js';
 import { runFeed, FEEDS } from '../src/feeds.js';
 import { saveMode } from '../src/settings.js';
+import { checkFavorite } from '../src/favorites.js';
 import { handleUpdate } from '../src/commands.js';
 import { saleSamples } from '../src/olx.js';
 const sql = new DatabaseSync(':memory:');
@@ -44,7 +45,20 @@ const stmt = (query, args = []) => ({
   first: async () => sql.prepare(query).get(...args) || null,
   all: async () => ({ results: sql.prepare(query).all(...args) }),
 });
-const db = { prepare: stmt, batch: async (writes) => Promise.all(writes.map((w) => w.run())) };
+// Как DB.batch в D1: одна транзакция, по порядку, с результатами каждого запроса.
+const dbBatch = async (writes) => {
+  sql.exec('BEGIN');
+  try {
+    const out = [];
+    for (const w of writes) out.push(await w.all());
+    sql.exec('COMMIT');
+    return out;
+  } catch (e) {
+    sql.exec('ROLLBACK');
+    throw e;
+  }
+};
+const db = { prepare: stmt, batch: dbBatch };
 const env = { DB: db, RESALE: 'strict', VISION_PLAN: 'workers-free', AI: {}, TELEGRAM_CHAT_ID: 1, TELEGRAM_TOKEN: 'mock' };
 const model = 'iPhone 14 Pro';
 const ad = 'https://www.kleinanzeigen.de/s-anzeige/';
@@ -186,27 +200,33 @@ assert.equal(tripCase(13), null);
 const chat = { id: 1 };
 const dispatch = (text) => handleUpdate(env, { message: { chat, text } });
 const click = (data) => handleUpdate(env, { callback_query: { message: { chat }, id: 'q', data } });
+// Старая кнопка «Следить» под уже присланными карточками добавляет в избранное.
 await click('track:ka:10001');
+assert.match(messages.at(-1).text, /В избранном/);
+assert.ok(messages[0].reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'fav:ka:10001'));
 current = 170;
-await queueTrack(env, start + 7 * 3600000);
-assert.equal(await processOne(env, start + 7 * 3600000), 'deal');
-assert.match(messages.at(-1).rich_message.html, /Цена снизилась/);
+assert.equal(await checkFavorite(env, Date.now() + 7 * 3600000), true);
+assert.match(messages.at(-1).text, /199 € → 170 €/);
 await click('ask:ka:10001');
 assert.match(messages.at(-1).text, /Hallo/);
-await dispatch('/buy 10001 170');
-await dispatch('/sold 10001 350 UA 7');
-assert.match(messages.at(-1).text, /155 €/);
-await dispatch('/sold 10001 900 DE');
-assert.match(messages.at(-1).text, /не найдена/);
+await click('buy:ka:10001');
+assert.match(messages.at(-1).text, /За сколько купили/);
+await dispatch('170');
+assert.equal(sql.prepare("SELECT cost FROM devices WHERE source_key='ka:10001'").get().cost, 17000);
+assert.equal(sql.prepare('SELECT count(*) n FROM favorites').get().n, 0);
+for (const gone of ['/buy 10001 170', '/sold 10001 350 UA 7', '/portfolio']) {
+  await dispatch(gone);
+  assert.equal(messages.at(-1).text, 'Команды — /help');
+}
 await dispatch('/target 0');
 await dispatch('/minprofit 50');
 assert.match(messages.at(-1).text, /100 €/);
 const before = messages.length;
-await handleUpdate(env, { message: { chat: { id: 2 }, text: '/portfolio' } });
+await handleUpdate(env, { message: { chat: { id: 2 }, text: '/bought' } });
 assert.equal(before, messages.length);
 assert.equal(await reserve({ ...env, VISION_PLAN: 'paid' }, 1), false);
 for (let i = 0; i < 27; i++) await reserve(env, 8);
-await reserve(env, 6);
+while (await reserve(env, 1));
 assert.equal(await reserve(env, 1), false);
 page = article(10002) + page;
 await runFeed(env, feed);
@@ -216,7 +236,7 @@ assert.match(messages.at(-1).rich_message.html, /🟠.*бесплатный ли
 assert.match(messages.at(-1).rich_message.html, /0 из 3/);
 assert.equal(messages.at(-1).disable_notification, true);
 assert.equal(sql.prepare("SELECT sent FROM inspections WHERE id='ka:10002'").get().sent, messages.length);
-assert.equal(sql.prepare('SELECT sum(deals) n FROM stats').get().n, 3);
+assert.equal(sql.prepare('SELECT sum(deals) n FROM stats').get().n, 2);
 assert.equal(await processOne(env, Date.now() + 400), undefined);
 assert.doesNotMatch(readFileSync(new URL('../src/worker.js', import.meta.url), 'utf8'), /\bdigest\(/);
 const { digest } = await import('../src/trading.js');
@@ -260,12 +280,6 @@ for (const [n, price, cls, label] of [[10003, '285 € VB', 'haggle', /посл�
   }
   assert.equal(await processOne(env, tick), undefined);
 }
-// Отслеживаемая цена снизилась, но до цели далеко. Повторное уведомление не нужно.
-sql.prepare("UPDATE inspections SET track=?,due=?,updated=? WHERE id='ka:10004'").run(now, now, now);
-current = 420;
-const beforeDrop = messages.length;
-assert.equal(await processOne(env, Date.now() + 600), 'low');
-assert.equal(messages.length, beforeDrop);
 // Риск и класс диагностики не подменяют цену для уведомления и статистики.
 const damage = { part: 'camera', certain: false, note: 'пятно <слева> & блик' };
 env.inspectBatch = async () => ({ ...parseVision({ response: { ...vision, conflict: true,
@@ -370,7 +384,7 @@ assert.equal(messages.length, initial + 1);
 assert.match(messages.at(-1).rich_message.html, /Тонкая царапина/);
 fullDescription = 'Face ID funktioniert nicht';
 current = 145;
-sql.prepare("UPDATE inspections SET track=?, due=? WHERE id='ka:10011'").run(now,now);
+sql.prepare("UPDATE inspections SET due=? WHERE id='ka:10011'").run(now);
 await processOne(env, Date.now() + 3000);
 assert.match(saved('ka:10011').repair, /Face ID/);
 assert.equal(messages.length, initial + 1);
@@ -384,7 +398,7 @@ assert.match(messages.at(-1).rich_message.html, /По словам продав�
 fullDescription = 'Gebraucht.';
 
 await saveMode(env, 'watch');
-console.log('PASS D1, full feed, AI, price drop, OLX, limits, Telegram, sales');
+console.log('PASS D1, full feed, AI, price drop, OLX, limits, Telegram, purchase');
 await dispatch('/haggle abc');
 assert.match(messages.at(-1).text, /число/);
 assert.equal(profile('Rückglas gesprungen. Weiterer Defekt, Ursache unbekannt.').key, 'back+other');

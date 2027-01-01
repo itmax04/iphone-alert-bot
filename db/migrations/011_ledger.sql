@@ -101,3 +101,8 @@ SELECT id, source, model, variant, battery, month, bought_on, sold_on, cost, shi
   1.0 * (sale - cost - COALESCE(shipping, 0)) / (cost + COALESCE(shipping, 0)) AS roi,
   shipping IS NULL AS no_shipping
 FROM devices WHERE status = 'sold';
+
+-- «Следить» стало избранным: переносим то, за чем уже следили, и не даём очереди прислать эти карточки повторно.
+INSERT OR IGNORE INTO favorites(id,added,price,next_at)
+  SELECT id, updated, last_price, track FROM inspections WHERE track IS NOT NULL;
+UPDATE inspections SET track=NULL, due=CASE WHEN sent IS NULL THEN due END WHERE track IS NOT NULL;

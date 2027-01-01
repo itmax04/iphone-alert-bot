@@ -48,10 +48,11 @@ globalThis.fetch = async (uri, init) => {
     changes.push(body.secret_token);
     url = body.url;
   } else {
+    if (uri.endsWith('/answerCallbackQuery')) return Response.json({ ok:true, result:true });
     assert.ok(uri.endsWith('/sendMessage'));
     sent++;
   }
-  return Response.json({ ok:true, result:true });
+  return Response.json({ ok:true, result:{ message_id: sent } });
 };
 const standby = { ...base, DB: remoteDB(base) };
 await assert.rejects(hydrate(standby));
@@ -141,4 +142,14 @@ const batch = { sources:['https://img.kleinanzeigen.de/public'], model:'phone', 
 await routedBatch({ ...backup, inspectBatch:async()=>({photos:[]}) },batch);
 assert.equal(sql.prepare('SELECT calls FROM free_usage WHERE day=?').get(utcDay()+':ai1').calls,1);
 assert.equal(sql.prepare('SELECT calls FROM free_usage WHERE day=?').get(utcDay()),undefined);
+// На резерве привязки бухгалтера нет: «Купил» пишет в общую D1, карточку позже отправит основной.
+const card = { item: { id: 'ka:5', model: 'iPhone 14 Pro', storage: '256 GB', category: 'iphone', price: 450 },
+  ad: { description: 'Keine Mängel.' }, state: { faults: [], health: 90 }, textFaults: [] };
+sql.prepare('INSERT INTO inspections(id,data,report,updated) VALUES(?,?,?,?)').run('ka:5', '{}', JSON.stringify(card), Date.now());
+const send = (id, body) => app.fetch(new Request(url, { method: 'POST',
+  headers: { 'X-Telegram-Bot-Api-Secret-Token': backup.WEBHOOK_SECRET },
+  body: JSON.stringify({ update_id: id, ...body }) }), backup);
+await send(20, { callback_query: { id: 'q', data: 'buy:ka:5', message: { chat: {id:1}, message_id: 1 } } });
+await send(21, { message: { chat: {id:1}, text: '300' } });
+assert.equal(sql.prepare("SELECT cost FROM devices WHERE source_key='ka:5'").get().cost, 30000);
 console.log('PASS standby: shared D1, takeover, return, webhook, update deduplication, account quota, fail closed');

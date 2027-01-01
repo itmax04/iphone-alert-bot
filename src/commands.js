@@ -1,5 +1,8 @@
 import {strict,goalOf} from './resale.js';
 import {tradeCommands, tradeCommand, tradeCallback, extraPhoto, liveReport} from './trading.js';
+import { sendFavorites, toggleFavorite } from './favorites.js';
+import { sendStock } from './ledger-chat.js';
+import { buyButton, deviceButton, purchaseReply, questionButton } from './purchase.js';
 // Команды и кнопки Telegram: /feeds (ленты: просмотр и выключение), /mode, /price, /sell, /stats (src/daystats.js), сообщения продавцам.
 
 import { feedUrl } from './kleinanzeigen.js';
@@ -18,6 +21,8 @@ const FEED_ITEMS_LIMIT = 8;
 
 export const COMMANDS = [
   ...tradeCommands,
+  { command: 'favorites', description: 'Избранное: слежу за ценой' },
+  { command: 'bought', description: 'Купленные устройства' },
   { command: 'found', description: 'Давно висят: недельные и двухнедельные объявления' },
   { command: 'feeds', description: 'Ленты: последние объявления, вкл/выкл' },
   { command: 'mode', description: 'Режим: наблюдение или отправка' },
@@ -320,6 +325,7 @@ async function commandHelp(env) {
       '<b>Команды</b>\n/found — давно висящие, 7+ и 14+ дней (<code>/found 14 be mac</code>)\n/feeds — ленты: последние объявления, выключить/включить\n/mode — наблюдение (только считать) или отправка\n' +
       '/target — цель маржи, %\n/haggle — максимальный запас торга, %\n/minprofit — минимальная маржа в €\n' +
       '/sell — ваши цены продажи в Украине (₴, можно списком)\n/defect — скидки за дефект (₴)\n/price — фильтр цены (общий и по моделям)\n' +
+      '/favorites — избранное («⭐» под карточкой)\n/bought — купленные («✅ Купил»)\n' +
       '/models — какие модели распознаю\n/stats — статистика за день (<code>/stats вчера</code>, <code>/stats 28.11</code>)\n\n' +
       'Каждый вечер в 21:00 — итоги дня.',
   );
@@ -334,7 +340,14 @@ export async function handleUpdate(env, update) {
     await call(env, 'answerCallbackQuery', { callback_query_id: q.id }, { withChat: false }).catch(() => {});
     const [kind, ...rest] = (q.data || '').split(':');
     const arg = rest.join(':');
-    if(strict(env) && ['refs','pics','again','track','buy','ask','fb','like','broken','pricey','fraud','sold','transit','listed'].includes(kind))return tradeCallback(env,kind,arg);
+    // «track» — кнопка «Следить» под старыми карточками, теперь это избранное.
+    if (['fav', 'track', 'buy'].includes(kind)) {
+      if (!/^ka:\d+$/.test(arg)) return;
+      return kind === 'buy' ? buyButton(env, arg) : toggleFavorite(env, arg);
+    }
+    if (kind === 'd') return deviceButton(env, q.data);
+    if (kind === 'q') return questionButton(env, arg, q.message?.message_id);
+    if(strict(env) && ['refs','pics','again','ask','fb','like','broken','pricey','fraud'].includes(kind))return tradeCallback(env,kind,arg);
     if (kind === 'feeds') return feedsMenu(env);
     if (kind === 'feed') return feedCard(env, arg, q.message);
     if (kind === 'fmute') {
@@ -351,12 +364,17 @@ export async function handleUpdate(env, update) {
 
   const text = (update.message?.text || '').trim();
   const cmd = text.toLowerCase().split(/[\s@]/)[0];
+  if (cmd === '/favorites') return sendFavorites(env);
+  if (cmd === '/bought') return sendStock(env);
+  // Ответ на вопрос о покупке. Команды с «/» и слова-команды без «Ответить» работают как прежде.
+  const word = !update.message?.reply_to_message && ['ленты', 'найдено', 'режим', 'цена', 'продажа', 'модели', 'стат'].includes(cmd);
+  if (text && !text.startsWith('/') && !word && (await purchaseReply(env, update.message))) return;
   if(strict(env)){
     if(update.message?.photo)return extraPhoto(env,update.message);
     if(tradeCommands.some(c=>'/'+c.command===cmd))return tradeCommand(env,cmd,text);
     if(['/found','/найдено','найдено'].includes(cmd))return sendText(env,'В режиме проверки фото старые расчёты скрыты. Кандидаты после проверки — /review.');
     if(cmd==='/defect' || cmd==='/sell')return sendText(env,'Для продажи как есть использую рыночные аналоги с совпадающими дефектами. Старые настройки сохранены, ручные скидки не применяются.');
-    if(cmd==='/help'||cmd==='/start')return sendText(env,'📱 Прибыль от 100 € за 7–14 дней · самовывоз DE 0 €, UA 18 €. Учитываю торг. Цены и сроки ориентировочные.\nРиск: 🟢 низкий, 🟡 средний, 🟠 высокий, 🔴 очень высокий. Не присылаю устройства с разбитым дисплеем, неисправной платой, Face ID или камерой и следами залития. После замены дисплея нужно явное указание на оригинальную деталь. Царапины и разбитая задняя крышка допускаются.\n/review — сомнения и торг, /vision — лимит, /portfolio — сделки, /trip — расходы.\n/minprofit · /target · /haggle · /price · /feeds · /mode · /stats · /models.\n«Продавцу и торг» — немецкие черновики. «Фото и замечания» — повторная диагностика.');
+    if(cmd==='/help'||cmd==='/start')return sendText(env,'📱 Прибыль от 100 € за 7–14 дней · самовывоз DE 0 €, UA 18 €. Учитываю торг. Цены и сроки ориентировочные.\nРиск: 🟢 низкий, 🟡 средний, 🟠 высокий, 🔴 очень высокий. Не присылаю устройства с разбитым дисплеем, неисправной платой, Face ID или камерой и следами залития. После замены дисплея нужно явное указание на оригинальную деталь. Царапины и разбитая задняя крышка допускаются.\n/review — сомнения и торг, /vision — лимит, /favorites — избранное, /bought — купленные, /trip — расходы.\n/minprofit · /target · /haggle · /price · /feeds · /mode · /stats · /models.\n«Продавцу и торг» — немецкие черновики. «Фото и замечания» — повторная диагностика.');
   }
   if (['/feeds', '/cities', 'ленты'].includes(cmd)) return feedsMenu(env);
   if (['/found', '/найдено', 'найдено'].includes(cmd)) {
