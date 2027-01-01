@@ -1,3 +1,12 @@
+## 01.01.2027 · Обычный режим закоммичен и запушен (560740d): без ревью и документов — читать первым
+
+**Identity** feature/favorites-purchase-ledger, код 560740d, в origin. PR не открыт. Рабочее окружение не менялось.
+**Done** 560740d: «⭐ В избранное», «✅ Купил» и проверка избранного в обычном режиме, RESALE=strict убран из wrangler.toml и wrangler.standby.toml (src/{commands,favorites,feeds,ledger,worker}.js). В main — только настройка agent skills (PR #1, смержен), она подтянута в ветку; см. docs/agents/.
+**Verified** перед коммитом 560740d: node --check по src и scripts, все scripts/test_*.js без ошибок, git diff --check. В неотправленных коммитах и диффе поиск итоговых сумм из Excel и шаблонов секретов ничего не нашёл.
+**Open** Независимого ревью изменений 560740d не было (сессию, писавшую код, прервали). README/AGENTS/docs под обычный режим не обновлены. По сверке той сессии: прод v56 = 4f6f592 + незакоммиченные standby и src/manual.js из второй копии (~/Downloads/2026-12-28/users-macbook-developer-iphone-alert-bot-2/work/github-main-ha); `/sendonce` и `POST /admin/sendonce` в ветке нет и при выкладке пропадут. Переносить ли их — владелец не ответил. /setup в v56 звал drop_pending_updates: true, в ветке false. Какая версия на резерве — не проверено. Локальный main разошёлся с origin/main на 2 коммита (f0cbd12, 718d9ac, они есть в ветке).
+**NOT RUN** dry-run сборки на 560740d, npm run check, cpuTime, миграция 011, deploy, /setup, Telegram.
+**Next** (standard) Независимое ревью 560740d по скиллу relay-review, исправления, dry-run трёх Worker, README/AGENTS/docs, коммит, push. /sendonce — только после ответа владельца. Без выкладки, миграции, /setup и секретов.
+
 ## 01.01.2027 · Этап D остановлен до выкладки: прод не совпадает с веткой
 
 **Identity** feature/favorites-purchase-ledger, 8653d55, без push. Не закоммичен только этот файл. Рабочее окружение не менялось.
